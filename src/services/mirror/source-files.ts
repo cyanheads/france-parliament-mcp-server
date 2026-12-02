@@ -1,13 +1,16 @@
-/** @fileoverview Official download identities and verified content-addressed source copies. */
+/**
+ * @fileoverview Official download identities and verified content-addressed source copies.
+ * @module services/mirror/source-files
+ */
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { rename, rm, statfs } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { open, rename, rm, statfs } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout } from 'node:timers/promises';
 import type { SourceId } from '../parliament/source-contract.js';
-import { readSourceBytes, readSourceText } from '../parliament/source-text.js';
+import { readSourceText } from '../parliament/source-text.js';
 
 const assembly = 'https://data.assemblee-nationale.fr';
 const senate = 'https://data.senat.fr';
@@ -102,6 +105,7 @@ const downloadReserveBytes = 32 * 1024 ** 2;
 const spaceCheckIntervalBytes = 8 * 1024 ** 2;
 const rangeChunkBytes = 256 * 1024;
 const maxArchiveRanges = 4096;
+const rangeResumeDelayMs = 1000;
 
 class IncompleteArchiveBody extends Error {}
 
@@ -112,7 +116,7 @@ function isIncompleteArchiveTransport(error: unknown): boolean {
     ('code' in error && error.code === 'ECONNRESET') ||
     (cause instanceof Error &&
       'code' in cause &&
-      cause.code === 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH')
+      (cause.code === 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH' || cause.code === 'UND_ERR_SOCKET'))
   );
 }
 
@@ -306,7 +310,8 @@ interface RangeIdentity {
 }
 
 function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected?: RangeIdentity) {
-  const lastByte = Math.min(start + rangeChunkBytes, expected?.totalBytes ?? Infinity) - 1;
+  const nextBoundary = start - (start % rangeChunkBytes) + rangeChunkBytes;
+  const lastByte = Math.min(nextBoundary, expected?.totalBytes ?? Infinity) - 1;
   const headers = new Headers({
     range: `bytes=${start}-${lastByte}`,
     'accept-encoding': 'identity',
@@ -315,7 +320,7 @@ function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected
   return fetchSource(
     url.href,
     signal,
-    async (response) => {
+    async (response, request) => {
       const contentEncoding = response.headers.get('content-encoding');
       if (
         response.status !== 206 ||
@@ -341,25 +346,29 @@ function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected
         throw new Error('Invalid archive Content-Range');
       }
       const sizeBytes = end - start + 1;
-      let bytes: Buffer;
+      const chunks: Uint8Array[] = [];
+      let received = 0;
       try {
-        bytes = await readSourceBytes(
-          Readable.fromWeb(response.body),
-          sizeBytes,
-          'Archive byte range',
-        );
+        for await (const chunk of response.body) {
+          received += chunk.byteLength;
+          if (received > sizeBytes)
+            throw new Error(`Archive byte range exceeds ${sizeBytes} bytes`);
+          chunks.push(chunk);
+        }
       } catch (error) {
-        if (isIncompleteArchiveTransport(error))
+        request.throwIfAborted();
+        if (!isIncompleteArchiveTransport(error)) throw error;
+        if (received === 0)
           throw new IncompleteArchiveBody('Truncated archive byte range', { cause: error });
-        throw error;
       }
-      if (bytes.length !== sizeBytes)
-        throw new IncompleteArchiveBody('Truncated archive byte range');
+      request.throwIfAborted();
+      if (received === 0) throw new IncompleteArchiveBody('Truncated archive byte range');
       return {
         etag,
         totalBytes,
         lastModified: response.headers.get('last-modified'),
-        bytes,
+        bytes: Buffer.concat(chunks, received),
+        short: received < sizeBytes,
       };
     },
     headers,
@@ -371,10 +380,17 @@ async function fetchRangedArchive(url: URL, signal: AbortSignal): Promise<Respon
   rangeUrl.searchParams.set('verify', randomUUID());
   const first = await readArchiveRange(rangeUrl, signal, 0);
   async function* chunks() {
-    yield first.bytes;
-    for (let start = first.bytes.length; start < first.totalBytes; start += rangeChunkBytes) {
-      const { bytes } = await readArchiveRange(rangeUrl, signal, start, first);
-      yield bytes;
+    let start = 0;
+    let range = first;
+    while (true) {
+      yield range.bytes;
+      start += range.bytes.length;
+      if (start === first.totalBytes) return;
+      if (range.short) {
+        await setTimeout(rangeResumeDelayMs, undefined, { signal });
+        rangeUrl.searchParams.set('verify', randomUUID());
+      }
+      range = await readArchiveRange(rangeUrl, signal, start, first);
     }
   }
   const headers = new Headers({ etag: first.etag, 'content-length': String(first.totalBytes) });
@@ -430,6 +446,8 @@ async function downloadRevision(
     let checkedBytes = length ?? 0;
     let writtenBytes = 0;
     try {
+      // Create the staging file before consuming a body that can fail immediately.
+      await using stagingFile = await open(temp, 'wx');
       await pipeline(
         Readable.fromWeb(res.body),
         async function* (chunks: AsyncIterable<Buffer>) {
@@ -447,7 +465,7 @@ async function downloadRevision(
             yield chunk;
           }
         },
-        createWriteStream(temp, { flags: 'wx' }),
+        stagingFile.createWriteStream(),
         { signal: request },
       );
       if (length !== null && writtenBytes !== length) {
@@ -475,6 +493,7 @@ async function downloadRevision(
         md5: build?.md5 ?? null,
       };
     } catch (error) {
+      request.throwIfAborted();
       if (build && isIncompleteArchiveTransport(error))
         throw new IncompleteArchiveBody(`Truncated download for ${id}`, { cause: error });
       throw error;

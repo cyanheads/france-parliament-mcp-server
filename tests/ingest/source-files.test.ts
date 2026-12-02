@@ -257,7 +257,16 @@ it.each(['transport mismatch', 'socket reset', 'short EOF'])(
   },
 );
 
-it.each(['stable', 'changed ETag'])(
+it.each([
+  'intact',
+  'stable',
+  'changed ETag',
+  'progressive',
+  'progressive socket close',
+  'stalled',
+  'invalid total',
+  'cancelled',
+] as const)(
   'checks every range of an Assemblée archive after full transfers fail (%s)',
   async (entity) => {
     const dir = await mkdtemp(join(tmpdir(), 'frparl-range-'));
@@ -269,6 +278,9 @@ it.each(['stable', 'changed ETag'])(
     );
     const md5 = createHash('md5').update(bytes).digest('hex');
     const ranges: { range: string; ifMatch: string | null }[] = [];
+    const rangeUrls: string[] = [];
+    const abort = new AbortController();
+    const cancellation = new Error('Cancelled range fixture');
     let fullTransfers = 0;
     vi.stubGlobal('fetch', async (request: string, init: RequestInit) => {
       const url = new URL(request);
@@ -286,46 +298,97 @@ it.each(['stable', 'changed ETag'])(
         });
       }
       ranges.push({ range, ifMatch: requestHeaders.get('if-match') });
-      const [start, end] = range === 'bytes=0-262143' ? [0, 262143] : [262144, bytes.length - 1];
+      rangeUrls.push(url.href);
+      const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? [];
+      const start = Number(first);
+      const end = Math.min(Number(last), bytes.length - 1);
+      if (entity === 'cancelled' && start > 0) abort.abort(cancellation);
+      const progressive = entity === 'progressive' || entity === 'progressive socket close';
+      const limit = progressive ? 64_000 : 5;
       const body =
-        ranges.length === 1 && entity === 'stable'
-          ? bytes.subarray(0, 5)
-          : bytes.subarray(start, end + 1);
-      return new Response(body, {
+        entity === 'stalled' && start > 0
+          ? new Uint8Array()
+          : progressive || (start === 0 && ['stable', 'stalled', 'cancelled'].includes(entity))
+            ? bytes.subarray(start, Math.min(start + limit, end + 1))
+            : bytes.subarray(start, end + 1);
+      const total = entity === 'invalid total' && start > 0 ? bytes.length + 1 : bytes.length;
+      let sent = false;
+      const responseBody =
+        entity === 'progressive socket close' && body.length < end - start + 1
+          ? new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (!sent) {
+                  sent = true;
+                  controller.enqueue(body);
+                } else {
+                  // Node fetch emits this when a peer closes before Content-Length bytes arrive.
+                  controller.error(
+                    new TypeError('terminated', {
+                      cause: Object.assign(new Error('other side closed'), {
+                        code: 'UND_ERR_SOCKET',
+                      }),
+                    }),
+                  );
+                }
+              },
+            })
+          : body;
+      return new Response(responseBody, {
         status: 206,
         headers: {
-          'content-range': `bytes ${start}-${end}/${bytes.length}`,
+          'content-range': `bytes ${start}-${end}/${total}`,
           etag: start > 0 && entity === 'changed ETag' ? '"new"' : '"original"',
         },
       });
     });
     try {
-      const download = downloadSource(
-        'an-scrutins',
-        undefined,
-        dir,
-        AbortSignal.timeout(8000),
-        undefined,
-      );
-      if (entity === 'stable') {
+      const download = downloadSource('an-scrutins', undefined, dir, abort.signal, undefined);
+      if (['intact', 'stable', 'progressive', 'progressive socket close'].includes(entity)) {
         const copy = await download;
         expect(copy.md5).toBe(md5);
         expect(await readFile(copy.file)).toEqual(Buffer.from(bytes));
         expect(await readdir(dir)).toEqual([basename(copy.file)]);
       } else {
-        await expect(download).rejects.toThrow('Archive identity changed during ranged download');
+        if (entity === 'cancelled') await expect(download).rejects.toBe(cancellation);
+        else {
+          const errors = {
+            'changed ETag': 'Archive identity changed during ranged download',
+            stalled: 'Truncated archive byte range',
+            'invalid total': 'Invalid archive Content-Range',
+          };
+          await expect(download).rejects.toThrow(errors[entity as keyof typeof errors]);
+        }
         expect(await readdir(dir)).toEqual([]);
       }
       expect(fullTransfers).toBe(3);
+      const resumedStarts = {
+        intact: [],
+        stable: [5],
+        progressive: [64_000, 128_000, 192_000, 256_000],
+        'progressive socket close': [64_000, 128_000, 192_000, 256_000],
+        stalled: [5, 5, 5],
+        cancelled: [5],
+        'changed ETag': [],
+        'invalid total': [],
+      }[entity];
       expect(ranges).toEqual([
         { range: 'bytes=0-262143', ifMatch: null },
-        ...(entity === 'stable' ? [{ range: 'bytes=0-262143', ifMatch: null }] : []),
-        { range: `bytes=262144-${bytes.length - 1}`, ifMatch: '"original"' },
+        ...resumedStarts.map((start) => ({
+          range: `bytes=${start}-262143`,
+          ifMatch: '"original"',
+        })),
+        ...(['stalled', 'cancelled'].includes(entity)
+          ? []
+          : [{ range: `bytes=262144-${bytes.length - 1}`, ifMatch: '"original"' }]),
       ]);
+      if (resumedStarts.length > 0)
+        expect(new Set(rangeUrls.slice(0, resumedStarts.length + 1)).size).toBe(
+          resumedStarts.length + 1,
+        );
     } finally {
       vi.unstubAllGlobals();
       await rm(dir, { recursive: true, force: true });
     }
   },
-  10_000,
+  17_000,
 );
