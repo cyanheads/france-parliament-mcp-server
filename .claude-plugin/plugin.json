@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "france-parliament-mcp-server",
+  "version": "0.1.0",
+  "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/france-parliament-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/france-parliament-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "france", "parliament", "legislation"],
+  "mcpServers": {
+    "france-parliament-mcp-server": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/france-parliament-mcp-server"],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio"
+      }
+    }
+  }
+}
