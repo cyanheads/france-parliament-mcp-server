@@ -1,6 +1,6 @@
 # Developer Protocol
 
-**Server:** france-parliament-mcp-server
+**Server:** @cyanheads/france-parliament-mcp-server
 **Version:** 0.1.1
 **Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.25`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
@@ -18,6 +18,7 @@ The nine `frparl_*` tools are registered in `src/index.ts`. The same entry point
 - Serve from one published SQLite generation per request. Build and validate new generations outside the serving process.
 - Keep chamber identifiers and official provenance. Bridge records using explicit source links, and preserve unknown facts as unknown.
 - Use a writable local `FRPARL_DATA_DIR` for the command line, server, and desktop bundle. Its default is `~/.local/share/france-parliament-mcp-server`.
+- Over HTTP, searches run in a child process (one at a time, four queued; a full queue fails with the retryable `search_unavailable` reason), and `mirror:refresh` / `mirror:top-up` run on a schedule in a child process. Over STDIO, searches run in-process and nothing refreshes on its own.
 
 ---
 
@@ -58,101 +59,53 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { getMember } from '../../../services/parliament/member-queries.js';
+import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
+export const getMemberTool = tool('frparl_get_member', {
+  description:
+    'Read a deputy or senator’s mandates, memberships, official profile and recorded voting counts by ID.',
+  annotations: readOnly,
+  errors: [
+    {
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'mirror_not_ready',
+      when: 'The first import has not published a readable snapshot.',
+      recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
+    },
+  ],
   input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
+    id: z.string().trim().min(1).describe(
+      'Assemblée PA ID, Sénat matricule or official Sénat profile URL. Find IDs with frparl_search_members.',
+    ),
   }),
   output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
+    found: z.boolean().describe('Whether the identifier resolved.'),
+    member: z
+      .looseObject({
+        id: z.string().optional().describe('Resolved member identifier.'),
+        mandates: z.array(jsonRecord).optional().describe('Mandates with dated terms and published causes.'),
+        // ...identities, memberships, recorded_positions
+      })
+      .nullable()
+      .describe('Full member detail, or null for a well-formed unknown ID.'),
+    ...provenance, // sources, coverage, refresh_warnings
   }),
-  auth: ['inventory:read'],
+  enrichment: { notice: z.string().nullable().describe('Recovery guidance for an unknown ID.') },
 
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
+  async handler({ id }, ctx) {
+    const result = await getMember(id);
+    ctx.enrich({ notice: result.found ? null : 'Use frparl_search_members to find a matching ID.' });
+    return result;
   },
 
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
+  // render() (parliament-tool.ts) writes the whole result to content[] as fenced JSON,
+  // followed by every official URL as a link, so content[] and structuredContent carry
+  // the same data. Every tool here uses it.
+  format: render,
 });
 ```
-
-### Resource
-
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
-
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
-
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
-  ],
-});
-```
-
-### Server config
-
-```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
-});
-
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
-}
-```
-
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
-
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
 
 ### Server identity and instructions
 
@@ -160,16 +113,16 @@ For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("
 
 ```ts
 await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
+  name: 'france-parliament-mcp-server',
+  title: 'france-parliament-mcp-server',      // must match the unscoped package name — enforced by lint:packaging
+  websiteUrl: 'https://github.com/cyanheads/france-parliament-mcp-server', // canonical homepage URL
   description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
   icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
   instructions: 'Use shortcut alpha for the most common case.', // session-level context
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set. This server's instructions call the service unofficial, ask for French search terms, state the coverage, and point to `frparl_list_reference` for source dates and mirror readiness; keep them in step with the README's coverage bullets.
 
 ### Session posture and shutdown
 
@@ -183,9 +136,9 @@ await createApp({
 });
 ```
 
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
+`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). This server declares `'stateless'` (no tool calls `ctx.requestInput`), and `.env.example`, the `Dockerfile`, and the README env table say the same; keep all four in agreement. Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
 
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling). This server's `setup` starts the HTTP mirror schedule, and its `teardown` stops that schedule and any running search child processes.
 
 ---
 
@@ -256,15 +209,19 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point
+  index.ts                              # createApp() entry point and mirror:* command dispatch
   services/
-    assemblee/                          # Assemblée archive ingestion
-    senat/                              # Sénat roster and COPY ingestion
-    mirror/                             # Downloads, publication and refresh jobs
-    parliament/                         # Identifiers, schema and read queries
+    assemblee/                          # Assemblée archive readers and normalizers
+    senat/                              # Sénat roster readers and COPY dump import
+    mirror/                             # Downloads, generation builds, publication, HTTP schedule
+    parliament/                         # Identifiers, schema, read queries, HTTP search dispatch
   mcp-server/
-    tools/definitions/
-      [tool-name].tool.ts               # The nine read-only Parliament tools
+    tools/
+      parliament-tool.ts                # Shared input fields, response schemas, render()
+      definitions/                      # 9 read-only tool definitions (*.tool.ts)
+tests/
+  ingest/                               # Archive, COPY and mirror lifecycle tests with fixtures
+  tools/                                # Tool behavior tests
 ```
 
 ---
@@ -273,10 +230,10 @@ src/
 
 | What | Convention | Example |
 |:-----|:-----------|:--------|
-| Files | kebab-case with suffix | `search-docs.tool.ts` |
-| Tool/resource/prompt names | snake_case | `search_docs` |
-| Directories | kebab-case | `src/services/doc-search/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'Search items by query and filter.'` |
+| Files | kebab-case with suffix | `search-members.tool.ts` |
+| Tool/resource/prompt names | snake_case, `frparl_` prefix | `frparl_search_members` |
+| Directories | kebab-case | `src/services/parliament/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'Find deputies and senators by French name, status, constituency, group or committee.'` |
 
 ---
 
@@ -368,6 +325,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create GitHub Release from an annotated tag — enforces `v<VERSION>: <subject>` title, attaches `.mcpb` bundle |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 

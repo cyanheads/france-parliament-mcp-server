@@ -1,5 +1,5 @@
 /**
- * @fileoverview Follow a legislative dossier across chambers, including its readings, texts, promulgation and first 25 linked votes.
+ * @fileoverview Follow a legislative dossier across chambers, including its readings, texts, promulgation and newest 25 linked roll calls.
  * @module mcp-server/tools/definitions/get-dossier
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -9,7 +9,7 @@ import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js'
 
 export const getDossierTool = tool('frparl_get_dossier', {
   description:
-    'Follow a legislative dossier across chambers, including its readings, texts, promulgation and first 25 linked votes.',
+    'Follow a legislative dossier across chambers, including its readings, texts, promulgation and newest 25 linked roll calls.',
   annotations: readOnly,
   errors: [
     {

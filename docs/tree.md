@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 05:38:25
+Generated on: 2026-12-02 11:35:29
 
 ```text
 france-parliament-mcp-server/
@@ -136,12 +136,11 @@ france-parliament-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── france-parliament-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       ├── definitions/
 │   │       │   ├── get-amendment.tool.ts
@@ -196,12 +195,12 @@ france-parliament-mcp-server/
 │   │       └── staging.ts
 │   └── index.ts
 ├── tests/
-│   ├── fuzz/
 │   ├── helpers/
 │   │   └── tool-snapshot.ts
 │   ├── ingest/
 │   │   ├── archive-fixture.ts
 │   │   ├── copy-import.test.ts
+│   │   ├── dossier-bridge.test.ts
 │   │   ├── exports-fixture.ts
 │   │   ├── lifecycle.test.ts
 │   │   ├── read-assemblee.test.ts
@@ -210,15 +209,18 @@ france-parliament-mcp-server/
 │   │   ├── senat-fixture.ts
 │   │   └── source-files.test.ts
 │   ├── integration/
-│   ├── prompts/
-│   ├── resources/
-│   ├── smoke/
+│   │   └── skills.test.ts
+│   ├── mirror/
+│   │   └── data-dir.test.ts
 │   └── tools/
 │       ├── amendment-pagination.test.ts
+│       ├── dossier-filters.test.ts
 │       ├── group-selectors.test.ts
 │       ├── http-search.test.ts
 │       ├── live-amendment.test.ts
-│       └── parliament.test.ts
+│       ├── member-dissent.test.ts
+│       ├── parliament.test.ts
+│       └── search-child-failure.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
