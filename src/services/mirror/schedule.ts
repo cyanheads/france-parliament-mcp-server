@@ -1,4 +1,7 @@
-/** @fileoverview Background mirror jobs for HTTP servers. */
+/**
+ * @fileoverview Background mirror jobs for HTTP servers.
+ * @module services/mirror/schedule
+ */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { schedulerService } from '@cyanheads/mcp-ts-core/utils';
 import type { MirrorCommand } from './lifecycle.js';

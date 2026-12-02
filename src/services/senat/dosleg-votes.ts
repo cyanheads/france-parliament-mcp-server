@@ -1,5 +1,6 @@
 /**
  * @fileoverview Normalize DOSLEG roll calls and preserve sitting links, corrections, and delegations.
+ * @module services/senat/dosleg-votes
  */
 import type { SourceBatch, SourceInput } from '../parliament/source-contract.js';
 import { countSkipped, emit, sourceDetail } from './staging.js';

@@ -27,6 +27,21 @@ interface MemberSearch {
   status?: string | undefined;
 }
 
+/** Selector and ordering columns of a member summary; every column passes through to the response. */
+type MemberRow = DbRow & {
+  id: string;
+  chamber: Chamber;
+  name: string;
+  status: string;
+  group_code: string | null;
+  group_name: string | null;
+  department: string | null;
+  department_code: string | null;
+  constituency: string | null;
+};
+
+const byName = new Intl.Collator('fr', { sensitivity: 'base' });
+
 function committeeMembers(db: SqliteHandle, query: string): Set<string> {
   const committeeRows = db
     .prepare<{
@@ -51,31 +66,30 @@ export function searchMembers(input: MemberSearch) {
     f.eq('m.chamber', input.chamber);
     f.eq('m.status', input.status);
     const committees = input.committee ? committeeMembers(db, input.committee) : undefined;
+    // Label selectors filter in JS, so ordering happens here rather than in SQL.
     const rows = db
-      .prepare<DbRow>(`SELECT m.id,m.chamber,m.name,m.group_code,m.group_name,m.department,m.constituency,m.first_date,m.last_date,m.status,m.official_url,
+      .prepare<MemberRow>(`SELECT m.id,m.chamber,m.name,m.group_code,m.group_name,m.department,m.constituency,m.first_date,m.last_date,m.status,m.official_url,
       json_extract(m.detail,'$.department_code') department_code,
       CASE WHEN m.chamber='senat' THEN b.an_id ELSE b.sn_id END other_id
-      FROM members m LEFT JOIN member_bridge b ON b.an_id=m.id OR b.sn_id=m.id ${f.sql} ORDER BY m.status='current' DESC,m.name COLLATE NOCASE,m.id`)
+      FROM members m LEFT JOIN member_bridge b ON b.an_id=m.id OR b.sn_id=m.id ${f.sql}`)
       .all(...f.args);
     const hits = rows.filter(
       (row) =>
-        (!committees || committees.has(String(row.id))) &&
-        (!input.group ||
-          labelMatches(input.group, String(row.group_code ?? ''), String(row.group_name ?? ''))) &&
+        (!committees || committees.has(row.id)) &&
+        (!input.group || labelMatches(input.group, row.group_code, row.group_name)) &&
         (!input.department ||
           labelMatches(
             input.department,
-            String(row.department ?? ''),
-            String(row.department_code ?? ''),
-            row.chamber === 'senat' ? String(row.constituency ?? '') : null,
+            row.department,
+            row.department_code,
+            row.chamber === 'senat' ? row.constituency : null,
           )),
     );
-    const order = new Intl.Collator('fr', { sensitivity: 'base' });
     hits.sort(
       (a, b) =>
         Number(b.status === 'current') - Number(a.status === 'current') ||
-        order.compare(String(a.name), String(b.name)) ||
-        String(a.id).localeCompare(String(b.id)),
+        byName.compare(a.name, b.name) ||
+        a.id.localeCompare(b.id),
     );
     return {
       items: hits.slice(input.offset, input.offset + input.limit).map(record),

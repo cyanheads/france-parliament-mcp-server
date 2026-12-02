@@ -101,17 +101,15 @@ function voteLookup(input: SourceInput): AssembleeVoteLookup {
     start_date: string | null;
     end_date: string | null;
   };
-  const groupSpans = new Map<string, Span[]>();
-  for (const span of input.db
-    .prepare<Span>(
-      "SELECT member_id,organ_id,start_date,end_date FROM memberships WHERE chamber='assemblee' AND kind='group'",
-    )
-    .all()) {
-    if (!groups.has(span.organ_id)) continue;
-    const spans = groupSpans.get(span.member_id);
-    if (spans) spans.push(span);
-    else groupSpans.set(span.member_id, [span]);
-  }
+  const groupSpans = Map.groupBy(
+    input.db
+      .prepare<Span>(
+        "SELECT member_id,organ_id,start_date,end_date FROM memberships WHERE chamber='assemblee' AND kind='group'",
+      )
+      .all()
+      .filter((span) => groups.has(span.organ_id)),
+    (span) => span.member_id,
+  );
   return {
     groups,
     memberIds,

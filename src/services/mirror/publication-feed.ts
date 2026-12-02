@@ -1,5 +1,7 @@
-/** @fileoverview Assemblée publication queue and shared live amendment fetch. */
-
+/**
+ * @fileoverview Assemblée publication queue and shared live amendment fetch.
+ * @module services/mirror/publication-feed
+ */
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { normalizeAssembleeAmendment } from '../assemblee/normalize-assemblee-amendment.js';
 import { MAX_ASSEMBLEE_RECORD_BYTES } from '../parliament/source-text.js';
@@ -19,6 +21,7 @@ export interface Publication {
 }
 
 const amnr = /^AMANR\d+[A-Z0-9]+$/;
+const publicationOrigin = new URL(publicationBase).origin;
 
 /** Fetch a standalone amendment without treating transient HTTP failures as missing records. */
 export function readLiveAmendment(
@@ -51,7 +54,7 @@ function discover(text: string): { id: string; published_at: string }[] {
     if (!stamp || !url) throw new Error('Malformed Assemblée publication list');
     const parsed = new URL(url);
     const id = /^\/dyn\/opendata\/(AMANR[A-Z0-9]+)\.xml$/.exec(parsed.pathname)?.[1];
-    if (parsed.origin !== new URL(publicationBase).origin || !id || !amnr.test(id)) continue;
+    if (parsed.origin !== publicationOrigin || !id || !amnr.test(id)) continue;
     items.push({ id, published_at: parisTimestamp(stamp) });
   }
   return items;

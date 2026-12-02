@@ -1,6 +1,9 @@
-/** @fileoverview Writer lease and atomic promotion of validated generation files. */
+/**
+ * @fileoverview Writer lease and atomic promotion of validated generation files.
+ * @module services/mirror/writer-catalog
+ */
 import { randomUUID } from 'node:crypto';
-import { existsSync, unlinkSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
@@ -145,8 +148,7 @@ export function reclaimGenerations(catalog: WriterCatalog, dir: string): void {
       .all();
     const forget = catalog.db.prepare('DELETE FROM generations WHERE id = ?');
     for (const row of rows.slice(1)) {
-      const file = join(dir, 'generations', `${row.id}.sqlite`);
-      if (existsSync(file)) unlinkSync(file);
+      rmSync(join(dir, 'generations', `${row.id}.sqlite`), { force: true });
       forget.run(row.id);
     }
   });

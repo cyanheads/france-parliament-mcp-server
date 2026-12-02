@@ -1,4 +1,7 @@
-/** @fileoverview Compiled mirror lifecycle commands and generation publication. */
+/**
+ * @fileoverview Compiled mirror lifecycle commands and generation publication.
+ * @module services/mirror/lifecycle
+ */
 import { randomUUID } from 'node:crypto';
 import { constants, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { copyFile, mkdir, open, rename, rm, stat } from 'node:fs/promises';
@@ -28,6 +31,9 @@ import {
 } from './writer-catalog.js';
 
 export type MirrorCommand = 'mirror:init' | 'mirror:refresh' | 'mirror:verify' | 'mirror:top-up';
+
+/** Importer dependency order within each chamber. */
+const archiveSources = Object.keys(sources) as ArchiveSource[];
 
 function reportError(error: unknown): string {
   if (error instanceof SourceHttpError) return `HTTP ${error.status}`;
@@ -77,7 +83,6 @@ async function stageCopies(
 ) {
   const selected = new Map<ArchiveSource, SourceCopy>();
   const failures = new Map<ArchiveSource, unknown>();
-  const keys = Object.keys(sources) as ArchiveSource[];
   const getStaged = catalog.db.prepare<Omit<SourceCopy, 'file'>>(
     'SELECT * FROM staged_copies WHERE id = ?',
   );
@@ -134,11 +139,11 @@ async function stageCopies(
     }
   }
   const results = await Promise.allSettled([
-    download(keys.filter((id) => id.startsWith('an-'))),
-    download(keys.filter((id) => id.startsWith('sn-'))),
+    download(archiveSources.filter((id) => id.startsWith('an-'))),
+    download(archiveSources.filter((id) => id.startsWith('sn-'))),
   ]);
   for (const result of results) if (result.status === 'rejected') throw result.reason;
-  for (const id of keys) {
+  for (const id of archiveSources) {
     if (!selected.has(id))
       throw new Error(`No verified source copy for ${id}`, { cause: failures.get(id) });
   }
@@ -228,7 +233,7 @@ async function stageAndPromote(
       }
       const copies = overlayOnly
         ? []
-        : (Object.keys(sources) as ArchiveSource[]).flatMap((id) => {
+        : archiveSources.flatMap((id) => {
             const copy = selected.get(id);
             return copy ? [copy] : [];
           });
@@ -283,11 +288,11 @@ async function stageAndPromote(
       signal.throwIfAborted();
       catalog.fenced(() => {
         catalog.db.exec('DELETE FROM staged_copies');
-        const copies = catalog.db.prepare(
+        const recordCopy = catalog.db.prepare(
           'INSERT OR REPLACE INTO source_copies (id,sha256,revision,publishedAt,etag,lastModified,md5) VALUES (?,?,?,?,?,?,?)',
         );
         for (const copy of selected.values())
-          copies.run(
+          recordCopy.run(
             copy.id,
             copy.sha256,
             copy.revision,

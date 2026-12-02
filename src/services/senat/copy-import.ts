@@ -1,7 +1,7 @@
 /**
  * @fileoverview Parse selected PostgreSQL COPY blocks into private SQLite TEMP tables.
+ * @module services/senat/copy-import
  */
-
 import type { SqliteStatement, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { zipEntries } from '../parliament/archives.js';
 import type { SourceInput } from '../parliament/source-contract.js';
@@ -76,12 +76,8 @@ export async function importCopy(
   const pending = new Set(tables);
   let found = false;
   for await (const { name, stream } of zipEntries(input.path, signal)) {
-    if (name !== entryName) {
-      for await (const _ of stream) {
-        /* The archive helper verifies every entry. */
-      }
-      continue;
-    }
+    // zipEntries reads and verifies every entry this loop leaves unread.
+    if (name !== entryName) continue;
     if (found) throw new Error('Duplicate Sénat dump entry.');
     found = true;
     let declaredEncoding = false;

@@ -13,6 +13,7 @@ import {
   optionalText,
   pageContext,
   pageOutput,
+  pageTrailer,
   pagination,
   query,
   readOnly,
@@ -74,10 +75,7 @@ export const searchMembersTool = tool('frparl_search_members', {
   }),
   output,
   enrichment: pageContext,
-  enrichmentTrailer: {
-    selectors: { render: (value) => JSON.stringify(value) },
-    notices: { render: (value) => JSON.stringify(value) },
-  },
+  enrichmentTrailer: pageTrailer,
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
     const result = await dispatchSearch(

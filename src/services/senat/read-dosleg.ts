@@ -1,5 +1,6 @@
 /**
  * @fileoverview Stage DOSLEG and normalize legislative dossiers, texts, timeline, and votes.
+ * @module services/senat/read-dosleg
  */
 import type { SourceBatch, SourceInput } from '../parliament/source-contract.js';
 import { importCopy } from './copy-import.js';

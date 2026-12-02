@@ -1,5 +1,6 @@
 /**
  * @fileoverview Stage AMELI and resolve amendment texts, authors, fates, and signers.
+ * @module services/senat/read-ameli
  */
 import type { SourceBatch, SourceInput } from '../parliament/source-contract.js';
 import { plainSearchText } from '../parliament/text.js';

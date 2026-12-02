@@ -1,4 +1,7 @@
-/** @fileoverview Normalize sources into a private, validated framework SQLite generation. */
+/**
+ * @fileoverview Normalize sources into a private, validated framework SQLite generation.
+ * @module services/mirror/generation
+ */
 import {
   defineMirror,
   type MirrorRow,
@@ -48,15 +51,16 @@ export class SourceImportError extends Error {
   }
 }
 
+const amendmentFields = Object.keys(amendmentColumns);
+const sameAmendment = `SELECT ${amendmentFields.map((name) => `"${name}" IS ?`).join(' AND ')} AS same FROM amendments WHERE key = ?`;
+
 function amendmentRows(
   db: SqliteHandle,
   batch: Extract<SourceBatch, { table: 'amendments' }>,
   replacing = false,
 ): MirrorRow[] {
-  const fields = Object.keys(amendmentColumns);
-  const same = db.prepare<{ same: number }>(
-    `SELECT ${fields.map((name) => `"${name}" IS ?`).join(' AND ')} AS same FROM amendments WHERE key = ?`,
-  );
+  // A replacement overwrites the stored revision, so only fresh imports check for conflicts.
+  const same = replacing ? undefined : db.prepare<{ same: number }>(sameAmendment);
   const records = new Map<string, MirrorRow>();
   for (const row of batch.rows) {
     if (
@@ -67,13 +71,14 @@ function amendmentRows(
       throw new Error('Amendment is missing its chamber or upstream UID');
     const key = JSON.stringify([row.chamber, row.id]);
     const record = { ...row, key, source_id: batch.sourceId, revision: batch.revision };
-    if (!replacing) {
+    if (same) {
       const values: MirrorRow = record;
-      const current = same.get(...fields.map((field) => values[field] ?? null), key);
+      const current = same.get(...amendmentFields.map((field) => values[field] ?? null), key);
       const prior = records.get(key);
       if (
         (current && !current.same) ||
-        (prior && fields.some((field) => (prior[field] ?? null) !== (values[field] ?? null)))
+        (prior &&
+          amendmentFields.some((field) => (prior[field] ?? null) !== (values[field] ?? null)))
       )
         throw new Error('Conflicting duplicate amendment UID');
     }

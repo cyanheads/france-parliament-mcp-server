@@ -1,5 +1,6 @@
 /**
  * @fileoverview Dispatch Sénat sources and reconcile exact vote amendment links.
+ * @module services/senat/read-senat
  */
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import type { SourceBatch, SourceInput } from '../parliament/source-contract.js';

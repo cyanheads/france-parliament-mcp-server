@@ -1,5 +1,6 @@
 /**
  * @fileoverview Keyset batches and counted skips over staged Sénat source tables.
+ * @module services/senat/staging
  */
 import {
   batch,
