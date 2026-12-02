@@ -11,5 +11,19 @@
   "homepage": "https://github.com/cyanheads/france-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/france-parliament-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "france", "parliament", "legislation"]
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "france",
+    "parliament",
+    "legislation"
+  ]
 }

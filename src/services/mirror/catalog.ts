@@ -64,8 +64,22 @@ export async function sqliteOpener(): Promise<(path: string, readOnly: boolean) 
   };
 }
 
-const sourceColumns =
-  'source_id,revision,published_at,etag,last_modified,md5,last_success,last_attempt,last_error,skipped,rows,generation,dataset_url,producer,pending';
+/** Read the active generation using the caller's catalog handle. */
+export function activeGeneration(db: SqliteHandle): string | null {
+  return (
+    db.prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1').get()
+      ?.generation ?? null
+  );
+}
+
+/** Read source metadata in source-ID order. */
+export function sourceStatusRows(db: SqliteHandle): SourceStatus[] {
+  return db
+    .prepare<SourceStatus>(
+      'SELECT source_id,revision,published_at,etag,last_modified,md5,last_success,last_attempt,last_error,skipped,rows,generation,dataset_url,producer,pending FROM source_status ORDER BY source_id',
+    )
+    .all();
+}
 
 /** Pin one published SQLite file for a synchronous read, including all joins and counts. */
 export async function withSnapshot<T>(
@@ -75,17 +89,11 @@ export async function withSnapshot<T>(
   const open = await sqliteOpener();
   return withCatalog(open, dataDir, (catalog) =>
     catalog.transaction(() => {
-      const row = catalog
-        .prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1')
-        .get();
-      if (!row?.generation) return null;
-      const snapshot = open(join(dataDir, 'generations', `${row.generation}.sqlite`), true);
+      const generation = activeGeneration(catalog);
+      if (!generation) return null;
+      const snapshot = open(join(dataDir, 'generations', `${generation}.sqlite`), true);
       try {
-        return read(snapshot, row.generation, () =>
-          catalog
-            .prepare<SourceStatus>(`SELECT ${sourceColumns} FROM source_status ORDER BY source_id`)
-            .all(),
-        );
+        return read(snapshot, generation, () => sourceStatusRows(catalog));
       } finally {
         snapshot.close();
       }
@@ -101,13 +109,8 @@ export async function readSourceStatus(
   return (
     withCatalog(open, dataDir, (db) =>
       db.transaction(() => ({
-        generation:
-          db
-            .prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1')
-            .get()?.generation ?? null,
-        sources: db
-          .prepare<SourceStatus>(`SELECT ${sourceColumns} FROM source_status ORDER BY source_id`)
-          .all(),
+        generation: activeGeneration(db),
+        sources: sourceStatusRows(db),
       })),
     ) ?? { generation: null, sources: [] }
   );

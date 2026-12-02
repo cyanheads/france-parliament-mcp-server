@@ -2,11 +2,13 @@
  * @fileoverview Enumerate published vocabularies, source revisions, and measured mirror coverage.
  * @module services/parliament/reference
  */
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
+import { organCode } from '../assemblee/normalize-assemblee-member.js';
 import { readSourceStatus, type SourceStatus, withSnapshot } from '../mirror/catalog.js';
 import { publicationBase, sources } from '../mirror/source-files.js';
 import { identifierGuide } from './identifiers.js';
-import { type Data, records } from './queries.js';
+import { type Data, record, records } from './queries.js';
 
 export const topics = [
   'identifiers',
@@ -41,6 +43,7 @@ const baseline: Data[] = [
   },
 ];
 const counts = z.record(z.string(), z.number());
+type Topic = (typeof topics)[number];
 function attribute(rows: SourceStatus[]) {
   return rows
     .filter((s) => s.revision !== null)
@@ -51,81 +54,110 @@ function attribute(rows: SourceStatus[]) {
     }));
 }
 
-export async function listReference(topic: (typeof topics)[number]) {
+function configuredSources(status: SourceStatus[]) {
+  const configured = [
+    ...Object.entries(sources).map(([id, s]) => ({
+      source_id: id,
+      url: s.url,
+      dataset_url: s.dataset,
+      producer: s.producer,
+    })),
+    {
+      source_id: 'an-publication',
+      url: publicationBase,
+      dataset_url: publicationBase,
+      producer: 'Assemblée nationale',
+    },
+  ];
+  return configured.map((s) => {
+    const current = status.find((row) => row.source_id === s.source_id);
+    return current
+      ? {
+          ...s,
+          ...current,
+          skipped: counts.parse(JSON.parse(current.skipped)),
+          rows: counts.parse(JSON.parse(current.rows)),
+        }
+      : { ...s, revision: null, last_success: null };
+  });
+}
+
+function snapshotItems(db: SqliteHandle, topic: Exclude<Topic, 'identifiers' | 'data_status'>) {
+  if (topic === 'coverage')
+    return records(db, 'SELECT * FROM coverage ORDER BY chamber,family,stage');
+  if (topic === 'groups') {
+    const assemblee = db
+      .prepare<{ id: string; label: string | null; detail: string | null }>(
+        `SELECT id,label,detail FROM organs WHERE chamber='assemblee' AND kind='GP'
+         AND (start_date IS NULL OR start_date<=date('now'))
+         AND (end_date IS NULL OR end_date>=date('now')) ORDER BY id`,
+      )
+      .all()
+      .map((row) => ({
+        chamber: 'assemblee',
+        code: organCode(record(row)) ?? row.id,
+        organ_id: row.id,
+        label: row.label,
+      }))
+      .sort((a, b) => a.code.localeCompare(b.code));
+    return [
+      ...assemblee,
+      ...records(
+        db,
+        `SELECT DISTINCT chamber,group_code code,group_name label
+         FROM members WHERE chamber='senat' AND status='current' AND group_code IS NOT NULL
+         ORDER BY code,label`,
+      ),
+    ];
+  }
+  return records(
+    db,
+    'SELECT DISTINCT chamber,code,label,detail FROM reference_values WHERE topic=? ORDER BY chamber,code,label',
+    topic,
+  );
+}
+
+const baselineVoteCodes = [
+  ...Object.entries({ '1': 'Pour', '2': 'Contre', '3': 'Abstention', '4': 'Non-votant' }).map(
+    ([code, label]) => ({ chamber: 'senat', code, label }),
+  ),
+  ...Object.entries({
+    SPO: 'Scrutin public ordinaire',
+    SPS: 'Scrutin public solennel',
+    MOC: 'Motion de censure',
+    PAN: 'Président de l’Assemblée nationale',
+    MG: 'Membre du gouvernement',
+    PSE: 'Président de séance',
+  }).map(([code, label]) => ({ chamber: 'assemblee', code, label })),
+];
+
+export async function listReference(topic: Topic) {
   const cold =
     'Mirror has not completed its first import. Run npx -y @cyanheads/france-parliament-mcp-server mirror:init.';
-  let credits: ReturnType<typeof attribute> = [];
-  let notice: string | null = cold;
-  let items: Data[];
-  if (topic === 'identifiers') {
+  if (topic === 'identifiers' || topic === 'data_status') {
     const state = await readSourceStatus();
-    credits = attribute(state.sources);
-    notice = state.generation ? null : cold;
-    items = Object.entries(identifierGuide).map(([entity, accepted]) => ({ entity, accepted }));
-  } else if (topic === 'data_status') {
-    const state = await readSourceStatus();
-    credits = attribute(state.sources);
-    notice = state.generation ? null : cold;
-    const configured = [
-      ...Object.entries(sources).map(([id, s]) => ({
-        source_id: id,
-        url: s.url,
-        dataset_url: s.dataset,
-        producer: s.producer,
-      })),
-      {
-        source_id: 'an-publication',
-        url: publicationBase,
-        dataset_url: publicationBase,
-        producer: 'Assemblée nationale',
-      },
-    ];
-    items = configured.map((s) => {
-      const current = state.sources.find((row) => row.source_id === s.source_id);
-      return current
-        ? {
-            ...s,
-            ...current,
-            skipped: counts.parse(JSON.parse(current.skipped)),
-            rows: counts.parse(JSON.parse(current.rows)),
-          }
-        : { ...s, revision: null, last_success: null };
-    });
-  } else {
-    const result = await withSnapshot((db, _generation, sourceStatus) => {
-      credits = attribute(sourceStatus());
-      notice = null;
-      if (topic === 'coverage')
-        return records(db, 'SELECT * FROM coverage ORDER BY chamber,family,stage');
-      if (topic === 'groups') {
-        return records(
-          db,
-          `SELECT DISTINCT chamber,group_code code,group_name label FROM members WHERE status='current' AND group_code IS NOT NULL
-         UNION SELECT chamber,id,label FROM organs WHERE kind='GP' AND (end_date IS NULL OR end_date>=date('now')) ORDER BY chamber,code`,
-        );
-      }
-      return records(
-        db,
-        'SELECT DISTINCT chamber,code,label,detail FROM reference_values WHERE topic=? ORDER BY chamber,code,label',
-        topic,
-      );
-    });
-    items = topic === 'coverage' ? [...baseline, ...(result ?? [])] : (result ?? []);
-    if (topic === 'vote_codes' && result === null) {
-      items = [
-        ...Object.entries({ '1': 'Pour', '2': 'Contre', '3': 'Abstention', '4': 'Non-votant' }).map(
-          ([code, label]) => ({ chamber: 'senat', code, label }),
-        ),
-        ...Object.entries({
-          SPO: 'Scrutin public ordinaire',
-          SPS: 'Scrutin public solennel',
-          MOC: 'Motion de censure',
-          PAN: 'Président de l’Assemblée nationale',
-          MG: 'Membre du gouvernement',
-          PSE: 'Président de séance',
-        }).map(([code, label]) => ({ chamber: 'assemblee', code, label })),
-      ];
-    }
+    const items =
+      topic === 'identifiers'
+        ? Object.entries(identifierGuide).map(([entity, accepted]) => ({ entity, accepted }))
+        : configuredSources(state.sources);
+    return {
+      topic,
+      items,
+      sources: attribute(state.sources),
+      notice: state.generation ? null : cold,
+    };
   }
-  return { topic, items, sources: credits, notice };
+
+  const result = await withSnapshot((db, _generation, sourceStatus) => ({
+    items: snapshotItems(db, topic),
+    sources: attribute(sourceStatus()),
+  }));
+  const observed = result?.items ?? [];
+  const items =
+    topic === 'coverage'
+      ? [...baseline, ...observed]
+      : topic === 'vote_codes' && !result
+        ? baselineVoteCodes
+        : observed;
+  return { topic, items, sources: result?.sources ?? [], notice: result ? null : cold };
 }

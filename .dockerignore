@@ -158,6 +158,11 @@ coverage/
 # CACHE & TEMPORARY FILES
 # =============================================================================
 .cache/
+.mirror/
+/data/
+/.storage/
+/.mcp.json
+.tsbuildinfo*
 .parcel-cache/
 *.bak
 

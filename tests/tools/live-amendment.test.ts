@@ -101,6 +101,27 @@ describe('live amendment detail', () => {
     }
   });
 
+  it('reports an oversized live record as unavailable and preserves snapshot results', async () => {
+    const http = createFetchMock([
+      {
+        match: url(liveId),
+        respond: () =>
+          Response.json({ amendement: { uid: liveId, text: 'é'.repeat(4 * 1024 ** 2) } }),
+      },
+    ]);
+    http.install();
+    try {
+      await expectDetail(['senat:amd:7', liveId], {
+        items: [expect.objectContaining({ id: 'senat:amd:7' })],
+        not_found: [],
+        failures: [{ id: liveId, reason: 'live_amendment_unavailable' }],
+      });
+      expect(http.calls.map(({ request }) => request.url)).toEqual([url(liveId)]);
+    } finally {
+      http.restore();
+    }
+  });
+
   it.each(['item', 'batch'])(
     'reports the %s deadline without dropping successes',
     async (scope) => {

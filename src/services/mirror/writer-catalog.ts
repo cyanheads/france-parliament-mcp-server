@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import type { SourceId } from '../parliament/source-contract.js';
-import { type SourceStatus, sqliteOpener } from './catalog.js';
+import { activeGeneration, type SourceStatus, sqliteOpener } from './catalog.js';
 import { publicationBase, sources } from './source-files.js';
 
 const leaseMs = 30 * 60 * 1000;
@@ -88,9 +88,7 @@ export async function openWriterCatalog(dir: string): Promise<WriterCatalog> {
   return {
     db,
     fenced,
-    generation: () =>
-      db.prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1').get()
-        ?.generation ?? null,
+    generation: () => activeGeneration(db),
     close() {
       try {
         db.prepare(

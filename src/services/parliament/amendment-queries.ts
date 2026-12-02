@@ -100,10 +100,18 @@ export function searchAmendments(input: AmendmentSearch) {
     const fields =
       'id,chamber,number,text_id,public_text_id,dossier_id,article,author_id,author,cosigner_count,group_code,filing_date,stage,fate,raw_fate,official_url' +
       (input.include_text ? ',dispositif,expose' : '');
-    return {
-      ...page(db, fields, 'amendments a', f, 'filing_date DESC,id', input.offset, input.limit),
-      applied,
-    };
+    // Page narrow keys first so SQLite never sorts the dispositif and exposé of skipped rows.
+    const order = 'filing_date DESC,id';
+    const keys = page(db, 'a.rowid AS row_id', 'amendments a', f, order, input.offset, input.limit);
+    const ids = keys.items.map((row) => Number(row.row_id));
+    const items = ids.length
+      ? records(
+          db,
+          `SELECT ${fields} FROM amendments WHERE rowid IN (${ids.map(() => '?').join(',')}) ORDER BY ${order}`,
+          ...ids,
+        )
+      : [];
+    return { items, total: keys.total, next_offset: keys.next_offset, applied };
   });
 }
 

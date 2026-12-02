@@ -3,19 +3,33 @@
   "version": "0.1.0",
   "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/france-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/france-parliament-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "france", "parliament", "legislation"],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "france",
+    "parliament",
+    "legislation"
+  ],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "france-parliament-mcp-server",
     "shortDescription": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Follow legislation across the Assemblée nationale and Sénat, inspect roll calls by member or group, and read full amendment text with official source links. Initialize the shared local SQLite mirror from the command line before querying.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

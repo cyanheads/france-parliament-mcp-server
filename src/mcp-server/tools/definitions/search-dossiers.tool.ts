@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { searchDossiers } from '../../../services/parliament/dossier-queries.js';
+import { dispatchSearch } from '../../../services/parliament/search-dispatch.js';
 import {
   dates,
   optionalText,
@@ -82,7 +82,10 @@ export const searchDossiersTool = tool('frparl_search_dossiers', {
   },
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
-    const result = await searchDossiers({ ...input, limit });
+    const result = await dispatchSearch(
+      { family: 'dossiers', input: { ...input, limit } },
+      ctx.signal,
+    );
     ctx.enrich(
       searchContext(
         input,

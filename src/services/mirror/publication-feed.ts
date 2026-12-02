@@ -2,7 +2,14 @@
 
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { normalizeAssembleeAmendment } from '../assemblee/normalize-assemblee-amendment.js';
-import { fetchSource, parisTimestamp, publicationBase, SourceHttpError } from './source-files.js';
+import { MAX_ASSEMBLEE_RECORD_BYTES } from '../parliament/source-text.js';
+import {
+  fetchSource,
+  parisTimestamp,
+  publicationBase,
+  readSourceResponse,
+  SourceHttpError,
+} from './source-files.js';
 import { recordAttempt, type WriterCatalog } from './writer-catalog.js';
 
 export interface Publication {
@@ -25,7 +32,9 @@ export function readLiveAmendment(
   return fetchSource(url.href, signal, async (response) => {
     const lastModified = response.headers.get('last-modified');
     const date = Date.parse(lastModified ?? '');
-    const amendment: unknown = await response.json();
+    const amendment: unknown = JSON.parse(
+      await readSourceResponse(response, MAX_ASSEMBLEE_RECORD_BYTES, 'Live amendment'),
+    );
     return {
       amendment,
       lastModified,
@@ -58,7 +67,7 @@ export async function collectPublications(
   const discovery = await Promise.allSettled(
     ['publication_j.csv', 'publication_j-1.csv'].map((name) =>
       fetchSource(`${publicationBase}list-publication/${name}`, discoverySignal, async (res) =>
-        discover(await res.text()),
+        discover(await readSourceResponse(res, 32 * 1024 ** 2, 'Assemblée publication list')),
       ),
     ),
   );

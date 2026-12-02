@@ -102,7 +102,8 @@ export function getVote(
   },
 ) {
   const id = voteId(value);
-  return readFamily('votes', id.startsWith('scr') ? 'senat' : 'assemblee', (db) => {
+  const chamber = id.startsWith('scr') ? 'senat' : 'assemblee';
+  return readFamily('votes', chamber, (db) => {
     const vote = records(db, 'SELECT * FROM votes WHERE id=?', id)[0];
     if (!vote) return { found: false, vote: null };
     const f = new Filters();
@@ -111,6 +112,8 @@ export function getVote(
     if (input.group) {
       const codes = groupCodes(db, id, input.group);
       if (!codes.length) f.add('0');
+      else if (chamber === 'senat')
+        f.add(`COALESCE(p.group_code,'unresolved') IN (${whereIn(codes)})`, ...codes);
       else
         f.add(
           `(p.group_code IN (${whereIn(codes)}) OR p.group_key IN (${whereIn(codes)}))`,

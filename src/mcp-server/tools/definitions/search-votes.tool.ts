@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { searchVotes } from '../../../services/parliament/vote-queries.js';
+import { dispatchSearch } from '../../../services/parliament/search-dispatch.js';
 import {
   chamber,
   dates,
@@ -119,7 +119,10 @@ export const searchVotesTool = tool('frparl_search_votes', {
   },
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
-    const result = await searchVotes({ ...input, limit });
+    const result = await dispatchSearch(
+      { family: 'votes', input: { ...input, limit } },
+      ctx.signal,
+    );
     ctx.enrich(
       searchContext(
         { ...input, ...result.applied },

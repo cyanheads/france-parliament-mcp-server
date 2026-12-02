@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { openPromise } from 'yauzl';
-import { mirrorDataDir, readSourceStatus, type SourceStatus, withSnapshot } from './catalog.js';
+import { mirrorDataDir, readSourceStatus, sourceStatusRows, withSnapshot } from './catalog.js';
 import { buildGeneration, SourceImportError } from './generation.js';
 import { collectPublications, publications } from './publication-feed.js';
 import {
@@ -145,10 +145,6 @@ async function stageCopies(
   return selected;
 }
 
-function statuses(catalog: WriterCatalog): SourceStatus[] {
-  return catalog.db.prepare<SourceStatus>('SELECT * FROM source_status ORDER BY source_id').all();
-}
-
 function removeInterruptedArtifacts(
   catalog: WriterCatalog,
   generationDir: string,
@@ -236,7 +232,7 @@ async function stageAndPromote(
             const copy = selected.get(id);
             return copy ? [copy] : [];
           });
-      const report = statuses(catalog);
+      const report = sourceStatusRows(catalog.db);
       try {
         if (overlayOnly && oldPath) {
           await requireSpace(dir, 2 * (await stat(oldPath)).size);

@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/cyanheads/france-parliament-mcp-server/security/advisories/new
-    about: Report vulnerabilities privately.
+    url: https://github.com/cyanheads/france-parliament-mcp-server/security/policy
+    about: See the security policy for private reporting options.

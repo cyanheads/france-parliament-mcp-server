@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/france-parliament-mcp-server",
-  "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP.",
+  "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament.",
   "repository": {
     "url": "https://github.com/cyanheads/france-parliament-mcp-server",
     "source": "github"

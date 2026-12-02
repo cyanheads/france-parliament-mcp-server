@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { searchAmendments } from '../../../services/parliament/amendment-queries.js';
+import { dispatchSearch } from '../../../services/parliament/search-dispatch.js';
 import {
   chamber,
   dates,
@@ -126,7 +126,10 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       ...input,
       stage,
     };
-    const result = await searchAmendments({ ...selectors, limit });
+    const result = await dispatchSearch(
+      { family: 'amendments', input: { ...selectors, limit } },
+      ctx.signal,
+    );
     ctx.enrich(
       searchContext(
         { ...selectors, ...result.applied },

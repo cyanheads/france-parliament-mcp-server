@@ -2,7 +2,6 @@
  * @fileoverview Stream Assemblée archives into complete, source-stamped batches.
  * @module services/assemblee/read-assemblee
  */
-import { text } from 'node:stream/consumers';
 import { zipEntries } from '../parliament/archives.js';
 import {
   batch,
@@ -11,6 +10,7 @@ import {
   type SourceRow,
   type Table,
 } from '../parliament/source-contract.js';
+import { MAX_ASSEMBLEE_RECORD_BYTES, readSourceText } from '../parliament/source-text.js';
 import { type AnObject, list, object, string, uid } from './assemblee-json.js';
 import {
   type AssembleeAmendmentLookup,
@@ -161,7 +161,9 @@ async function* archiveBatches(input: SourceInput): AsyncGenerator<SourceBatch> 
           : match[1];
     if (!kind) throw new Error(`Missing record type in ${sourceId} archive.`);
     kinds.add(kind);
-    const root = object(JSON.parse(await text(entry.stream)));
+    const root = object(
+      JSON.parse(await readSourceText(entry.stream, MAX_ASSEMBLEE_RECORD_BYTES, 'Archive record')),
+    );
     const record = object(root[kind]);
     const id = uid(record.uid);
     if (!id || id !== (match[2] ?? match[1])?.toUpperCase())

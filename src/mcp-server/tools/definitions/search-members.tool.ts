@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { searchMembers } from '../../../services/parliament/member-queries.js';
+import { dispatchSearch } from '../../../services/parliament/search-dispatch.js';
 import {
   chamber,
   optionalText,
@@ -76,7 +76,10 @@ export const searchMembersTool = tool('frparl_search_members', {
   },
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
-    const result = await searchMembers({ ...input, limit });
+    const result = await dispatchSearch(
+      { family: 'members', input: { ...input, limit } },
+      ctx.signal,
+    );
     ctx.enrich(
       searchContext(
         input,

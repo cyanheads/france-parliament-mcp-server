@@ -15,6 +15,7 @@ import { searchAmendmentsTool } from './mcp-server/tools/definitions/search-amen
 import { searchDossiersTool } from './mcp-server/tools/definitions/search-dossiers.tool.js';
 import { searchMembersTool } from './mcp-server/tools/definitions/search-members.tool.js';
 import { searchVotesTool } from './mcp-server/tools/definitions/search-votes.tool.js';
+import { stopSearchChildren } from './services/parliament/search-dispatch.js';
 
 const command = process.argv[2];
 if (
@@ -65,7 +66,7 @@ if (
       }
     },
     async teardown() {
-      await stopSchedule?.();
+      await Promise.all([stopSchedule?.(), stopSearchChildren()]);
     },
   });
 }

@@ -1,7 +1,7 @@
 /**
  * @fileoverview Normalize Sénat rosters, mandate history, and committee and group roles.
  */
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import {
   batch,
@@ -10,6 +10,7 @@ import {
   type SourceRow,
   type Table,
 } from '../parliament/source-contract.js';
+import { readSourceText } from '../parliament/source-text.js';
 
 const odsen = z.object({
   results: z.array(z.record(z.string(), z.string().nullable())),
@@ -164,7 +165,13 @@ function* memberships(
 /** Parse and normalize one bounded ODSEN roster export. */
 export async function* readOdsen(input: SourceInput): AsyncGenerator<SourceBatch> {
   const { results } = odsen.parse(
-    JSON.parse(await readFile(input.path, { encoding: 'utf8', signal: input.signal })),
+    JSON.parse(
+      await readSourceText(
+        createReadStream(input.path, { signal: input.signal }),
+        64 * 1024 ** 2,
+        'ODSEN export',
+      ),
+    ),
   );
   if (!results.length) throw new Error('Empty ODSEN export.');
   switch (input.sourceId) {

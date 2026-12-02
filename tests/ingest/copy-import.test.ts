@@ -7,6 +7,40 @@ import { sqliteOpener } from '../../src/services/mirror/catalog.js';
 import { importCopy } from '../../src/services/senat/copy-import.js';
 import { archive } from './archive-fixture.js';
 
+it('bounds decoded COPY lines even inside a block the importer skips', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'frparl-copy-line-'));
+  const db = (await sqliteOpener())(':memory:', false);
+  try {
+    const path = join(dir, 'copy.zip');
+    const sql = [
+      "SET client_encoding = 'UTF8';",
+      'COPY unrelated (value) FROM stdin;',
+      'é'.repeat(4 * 1024 ** 2 + 1),
+      '\\.',
+    ].join('\n');
+    await writeFile(path, archive({ 'fixture.sql': sql }, true));
+    await expect(
+      importCopy(
+        {
+          sourceId: 'sn-dosleg',
+          revision: 'fixture',
+          path,
+          db,
+          signal: new AbortController().signal,
+          skip() {},
+        },
+        'fixture.sql',
+        'UTF8',
+        new Set(),
+        [],
+      ),
+    ).rejects.toThrow('exceeds 8388608 bytes');
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('imports the final COPY batch, preserving exact NULL, escapes and non-fixed padding', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'frparl-copy-'));
   const db = (await sqliteOpener())(':memory:', false);

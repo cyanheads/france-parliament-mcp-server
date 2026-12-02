@@ -11,16 +11,13 @@
 
 ---
 
-## First Session
+## Parliament mirror
 
-This project was just scaffolded with `bunx @cyanheads/mcp-ts-core init`. You're holding a production-grade MCP framework with the hard parts already solved — error handling, telemetry, auth, transport, validation, lifecycle. What's missing is the **domain**. Your job: design the tool, resource, and service surface with the user, then implement it as small pure handlers that throw — the framework catches, classifies, and instruments the rest. Design before code; the user's first messages set direction, so wait for them before scaffolding definitions.
+The nine `frparl_*` tools are registered in `src/index.ts`. The same entry point dispatches `mirror:init`, `mirror:refresh`, `mirror:top-up`, and `mirror:verify`. See [README.md](./README.md) for commands and [docs/design.md](./docs/design.md) for data contracts.
 
-> **Remove this section** from CLAUDE.md / AGENTS.md after completing these steps. The skills and conventions below remain — this block is one-time onboarding only.
-
-1. **Get your bearings.** Take stock of the project tree, the skills in `framework-skills/`, and the tools/MCP servers available. Light tool use is fine for context-building — you're mapping the territory, not committing yet.
-2. **Read the framework docs** — `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` (builders, Context, errors, exports, conventions)
-3. **Run the `setup` skill** — read `framework-skills/setup/SKILL.md` and follow its checklist (project orientation, agent protocol file selection, echo definition cleanup, skill sync)
-4. **Design the server** — read `framework-skills/design-mcp-server/SKILL.md` and work through it with the user to map the domain into tools, resources, and services before scaffolding
+- Serve from one published SQLite generation per request. Build and validate new generations outside the serving process.
+- Keep chamber identifiers and official provenance. Bridge records using explicit source links, and preserve unknown facts as unknown.
+- Use a writable local `FRPARL_DATA_DIR` for the command line, server, and desktop bundle. Its default is `~/.local/share/france-parliament-mcp-server`.
 
 ---
 
@@ -260,19 +257,14 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                              # createApp() entry point
-  config/
-    server-config.ts                    # Server-specific env vars (Zod schema)
   services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+    assemblee/                          # Assemblée archive ingestion
+    senat/                              # Sénat roster and COPY ingestion
+    mirror/                             # Downloads, publication and refresh jobs
+    parliament/                         # Identifiers, schema and read queries
   mcp-server/
     tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+      [tool-name].tool.ts               # The nine read-only Parliament tools
 ```
 
 ---
@@ -369,6 +361,10 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
+| `node dist/index.js mirror:init` | Download and publish the first local snapshot |
+| `node dist/index.js mirror:refresh` | Check for updated bulk data and publish changes |
+| `node dist/index.js mirror:top-up` | Import newer standalone Assemblée amendments |
+| `node dist/index.js mirror:verify` | Check the active snapshot and report counts |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |

@@ -16,9 +16,13 @@
 /coverage/
 /.vitest/
 /node_modules/.vitest-cache/
-/node_modules/better-sqlite3/
 /logs/
 /.cache/
+/.mirror/
+/data/
+/.storage/
+/.mcp.json
+/.tsbuildinfo*
 /.github/
 /.vscode/
 /.claude-plugin/

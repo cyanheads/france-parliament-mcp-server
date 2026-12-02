@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/france-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/france-parliament-mcp-server",
@@ -15,6 +15,13 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
     "france",
     "parliament",
     "legislation"

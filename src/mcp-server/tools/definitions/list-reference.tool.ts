@@ -15,6 +15,7 @@ const entry = z
       .optional()
       .describe('Chamber whose vocabulary or coverage this entry describes.'),
     code: z.string().optional().describe('Published reference code.'),
+    organ_id: z.string().optional().describe('Assemblée organ identifier for a political group.'),
     label: z.string().nullable().optional().describe('Published label for the code, if known.'),
     family: z.string().optional().describe('Record family in a coverage entry.'),
     scope: z.string().optional().describe('Published scope for a baseline coverage entry.'),
