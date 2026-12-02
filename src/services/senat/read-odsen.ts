@@ -1,5 +1,6 @@
 /**
  * @fileoverview Normalize Sénat rosters, mandate history, and committee and group roles.
+ * @module services/senat/read-odsen
  */
 import { createReadStream } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
@@ -118,10 +119,9 @@ function* memberships(
     const organ = groups
       ? required(row.Code_du_groupe_politique, 'Code_du_groupe_politique')
       : name && `odsen:${type}:${name}`;
-    const membership = required(
-      groups ? row.Id_appartenance : row.Id_d_appartenance,
-      'Id_appartenance',
-    );
+    const membership = groups
+      ? required(row.Id_appartenance, 'Id_appartenance')
+      : required(row.Id_d_appartenance, 'Id_d_appartenance');
     const role = groups ? row.Id_fonction_occupee : row.Id_de_fonction;
     const start = day(groups ? row.Date_de_debut_d_appartenance : row.Debut_d_appartenance);
     const end = day(groups ? row.Date_de_fin_d_appartenance : row.Fin_d_appartenance);
