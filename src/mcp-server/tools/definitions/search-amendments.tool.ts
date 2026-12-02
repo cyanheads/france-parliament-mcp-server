@@ -4,7 +4,10 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { dispatchSearch } from '../../../services/parliament/search-dispatch.js';
+import {
+  dispatchSearch,
+  searchUnavailableError,
+} from '../../../services/parliament/search-dispatch.js';
 import {
   chamber,
   dates,
@@ -73,6 +76,7 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       when: 'The first import has not published a readable snapshot.',
       recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
     },
+    searchUnavailableError,
   ],
   input: z.object({
     query,

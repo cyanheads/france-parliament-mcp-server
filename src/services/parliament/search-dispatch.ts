@@ -5,7 +5,7 @@
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { config } from '@cyanheads/mcp-ts-core/config';
-import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { type ErrorContract, JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { mirrorDataDir } from '../mirror/catalog.js';
 import { searchAmendments } from './amendment-queries.js';
 import { searchDossiers } from './dossier-queries.js';
@@ -47,13 +47,24 @@ const pending = new Set<() => void>();
 const shutdown = new AbortController();
 let running: Promise<void> | undefined;
 
+/** One retry contract for HTTP admission and shutdown across the four searches. */
+export const searchUnavailableError = {
+  code: JsonRpcErrorCode.ServiceUnavailable,
+  reason: 'search_unavailable',
+  when: 'The HTTP server is at search capacity or is shutting down.',
+  recovery: 'Wait briefly, then retry the same search.',
+  retryable: true,
+  thrownBy: 'service',
+} as const satisfies ErrorContract;
+
+function searchUnavailable(message: string): McpError {
+  const { code, reason, retryable } = searchUnavailableError;
+  return new McpError(code, message, { reason, retryable });
+}
+
 /** Cancel queued and running searches and wait until the corresponding SQLite readers exit. */
 export async function stopSearchChildren(): Promise<void> {
-  shutdown.abort(
-    serviceUnavailable('The parliamentary server is shutting down. Retry this search shortly.', {
-      retryable: true,
-    }),
-  );
+  shutdown.abort(searchUnavailable('The parliamentary server is shutting down.'));
   await running;
 }
 
@@ -72,9 +83,7 @@ export async function dispatchSearch<T extends SearchRequest>(
   const cancellation = AbortSignal.any([signal, shutdown.signal]);
   cancellation.throwIfAborted();
   if (pending.size >= maxPending)
-    throw serviceUnavailable('The parliamentary search queue is full. Retry this search shortly.', {
-      retryable: true,
-    });
+    throw searchUnavailable('The parliamentary search queue is full.');
 
   return new Promise<SearchResult<T['family']>>((resolve, reject) => {
     const cancelPending = () => {

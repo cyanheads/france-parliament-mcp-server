@@ -19,6 +19,17 @@ class SearchChild extends EventEmitter {
 }
 
 const children: SearchChild[] = [];
+const retryHint = 'Wait briefly, then retry the same search.';
+const searchUnavailable = {
+  error: {
+    code: JsonRpcErrorCode.ServiceUnavailable,
+    data: {
+      reason: 'search_unavailable',
+      retryable: true,
+      recovery: { hint: retryHint },
+    },
+  },
+};
 vi.mock('@cyanheads/mcp-ts-core/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@cyanheads/mcp-ts-core/config')>()),
   config: { mcpTransportType: 'http' },
@@ -31,6 +42,26 @@ vi.mock('node:child_process', async (importOriginal) => ({
     return child;
   },
 }));
+
+it.each([searchMembersTool, searchDossiersTool, searchVotesTool, searchAmendmentsTool])(
+  '$name declares retryable search unavailability separately from missing mirror data',
+  (tool) => {
+    expect(tool.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          reason: 'search_unavailable',
+          retryable: true,
+          recovery: retryHint,
+        }),
+        expect.objectContaining({
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          reason: 'mirror_not_ready',
+        }),
+      ]),
+    );
+  },
+);
 
 it('admits searches across families, yields while waiting, and cancels work on disconnect or shutdown', async () => {
   const active = new AbortController();
@@ -45,10 +76,11 @@ it('admits searches across families, yields while waiting, and cancels work on d
   await setImmediate();
   expect(children).toHaveLength(1);
   const overflow = await runToolContract(searchVotesTool, {});
-  expect(overflow.structuredContent).toMatchObject({
-    error: { code: JsonRpcErrorCode.ServiceUnavailable, data: { retryable: true } },
-  });
-  expect(overflow.content[0]).toMatchObject({ text: expect.stringContaining('Retry this search') });
+  expect(overflow.structuredContent).toMatchObject(searchUnavailable);
+  expect(overflow.content[0]).toMatchObject({ text: expect.stringContaining('queue is full') });
+  expect(overflow.content).toContainEqual(
+    expect.objectContaining({ text: expect.stringContaining(retryHint) }),
+  );
   const first = children[0];
   expect(first?.send).toHaveBeenCalledWith(
     { family: 'members', input: { offset: 0, limit: 25 } },
@@ -80,10 +112,11 @@ it('admits searches across families, yields while waiting, and cancels work on d
   second?.emit('close');
   await stopped;
   for (const result of await Promise.all(pending.slice(2))) {
-    expect(result.structuredContent).toMatchObject({
-      error: { code: JsonRpcErrorCode.ServiceUnavailable, data: { retryable: true } },
-    });
+    expect(result.structuredContent).toMatchObject(searchUnavailable);
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining('shutting down') });
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining(retryHint) }),
+    );
   }
   expect(children).toHaveLength(2);
 });
