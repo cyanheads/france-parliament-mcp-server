@@ -94,6 +94,11 @@ export const pageContext = {
     .array(z.string())
     .describe('Applied bounds, coverage limitations or recovery options for empty results.'),
 };
+/** Render the structured page context fields as JSON in the content[] trailer. */
+export const pageTrailer = {
+  selectors: { render: (value: unknown) => JSON.stringify(value) },
+  notices: { render: (value: unknown) => JSON.stringify(value) },
+};
 
 export function searchContext(
   input: Record<string, string | number | boolean | undefined>,

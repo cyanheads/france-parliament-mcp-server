@@ -2,6 +2,7 @@
  * @fileoverview Search merged dossiers and reconstruct the texts, readings and votes of both chambers.
  * @module services/parliament/dossier-queries
  */
+import { isCanonicalProcedure } from '../assemblee/normalize-assemblee-dossier.js';
 import { dossierId, invalid, linkedIds } from './identifiers.js';
 import { type Data, Filters, page, readFamily, records, whereIn } from './queries.js';
 import { tokens } from './text.js';
@@ -25,6 +26,12 @@ const listing = `(SELECT d.id,d.chamber,d.title,d.origin,d.procedure,d.official_
   CASE WHEN d.state='promulgated' OR s.state='promulgated' THEN 'promulgated' WHEN s.state='adopted' THEN 'adopted' ELSE coalesce(d.state,s.state) END state,
   CASE WHEN coalesce(s.last_date,'')>coalesce(d.last_date,'') THEN s.last_date ELSE d.last_date END last_date,
   CASE WHEN coalesce(s.last_date,'')>coalesce(d.last_date,'') THEN s.last_stage ELSE d.last_stage END last_stage,
+  CASE WHEN d.chamber='assemblee' THEN trim(CAST(coalesce(
+    json_extract(d.detail,'$.procedureParlementaire.code."#text"'),
+    json_extract(d.detail,'$.procedureParlementaire.code')
+  ) AS TEXT)) END assemblee_procedure_code,
+  CASE WHEN d.chamber='senat' THEN json_extract(d.detail,'$.typloicod')
+    ELSE json_extract(s.detail,'$.typloicod') END senat_procedure_code,
   d.rowid first_row,s.rowid second_row FROM dossiers d LEFT JOIN dossier_bridge b ON b.an_id=d.id LEFT JOIN dossiers s ON s.chamber='senat' AND s.id=b.sn_id
   WHERE d.chamber='assemblee' OR NOT EXISTS(SELECT 1 FROM dossier_bridge paired WHERE paired.sn_id=d.id)) merged`;
 
@@ -42,7 +49,36 @@ export function searchDossiers(input: DossierSearch) {
       );
     }
     f.eq('origin', input.origin);
-    f.eq('procedure', input.procedure);
+    if (input.procedure) {
+      const procedure = input.procedure;
+      // Validate against the same generation that supplies the page. Earlier mirrors already retain the source codes in detail.
+      const alias = db
+        .prepare<{ chamber: 'assemblee' | 'senat' }>(
+          "SELECT chamber FROM reference_values WHERE topic='procedures' AND code=?",
+        )
+        .get(procedure);
+      if (alias?.chamber === 'assemblee') {
+        f.add('(procedure=? OR assemblee_procedure_code=?)', procedure, procedure);
+      } else if (alias?.chamber === 'senat') {
+        f.add(
+          '(procedure=? OR senat_procedure_code=?)',
+          procedure,
+          procedure.slice('typloi:'.length),
+        );
+      } else {
+        if (
+          !isCanonicalProcedure(procedure) &&
+          !db.prepare('SELECT 1 FROM dossiers WHERE procedure=? LIMIT 1').get(procedure)
+        ) {
+          invalid(
+            'procedure',
+            'Unknown dossier procedure code.',
+            'Call frparl_list_reference with topic procedures for source codes, or use a procedure value returned by frparl_search_dossiers.',
+          );
+        }
+        f.eq('procedure', procedure);
+      }
+    }
     f.eq('state', input.state);
     f.dates('last_date', input.from_date, input.to_date);
     return page(

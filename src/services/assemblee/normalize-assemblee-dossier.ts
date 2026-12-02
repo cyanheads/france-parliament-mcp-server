@@ -41,6 +41,13 @@ const procedures = new Map([
   ['23', 'proposition_de_loi'],
   ['33', 'approbation_des_comptes'],
 ]);
+const canonicalProcedures = new Set(procedures.values());
+
+/** Check normalized procedure values. Sénat normalization uses a subset of these values. */
+export function isCanonicalProcedure(value: string): boolean {
+  return canonicalProcedures.has(value);
+}
+
 const governmentProcedures = new Set(['1', '3', '4', '6', '21', '33']);
 const adoptedCodes = new Set([
   'TSORTF01',

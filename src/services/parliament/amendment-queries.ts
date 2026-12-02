@@ -13,7 +13,9 @@ import { assembleeAmendmentLookup } from './assemblee-amendment-lookup.js';
 import {
   amendmentId,
   dossierId,
+  identifierGuide,
   invalid,
+  invalidIdentifier,
   linkedIds,
   memberId,
   sessionStart,
@@ -54,10 +56,10 @@ export function searchAmendments(input: AmendmentSearch) {
     invalid('text_id', 'Select a text with its ID or with both Sénat session and text_number.');
   if (input.text_number && !/^\d+$/.test(input.text_number))
     invalid('text_number', 'Use the Sénat text number without its session.');
-  let textId = input.text_id;
-  if (input.session) textId = `senat:${sessionStart(input.session)}:${input.text_number}`;
+  const session = input.session ? sessionStart(input.session) : undefined;
+  let textId = session ? `senat:${session}:${input.text_number}` : input.text_id;
   if (textId && !/^(?:senat:\d{4}:\d+|[A-Z]+[A-Z0-9]*\d[A-Z0-9-]*)$/i.test(textId))
-    invalid('text_id', 'Provide an Assemblée document UID or senat:YYYY:number.');
+    invalidIdentifier('text_id', 'Provide an Assemblée document UID or senat:YYYY:number.');
   if (textId)
     textId = textId.toLowerCase().startsWith('senat:')
       ? textId.toLowerCase()
@@ -65,7 +67,7 @@ export function searchAmendments(input: AmendmentSearch) {
   return readFamily('amendments', input.chamber, (db) => {
     const applied = {
       text_id: textId,
-      session: input.session ? sessionStart(input.session) : undefined,
+      session,
       author_id: input.author_id ? memberId(input.author_id) : undefined,
       dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
     };
@@ -107,7 +109,7 @@ export function searchAmendments(input: AmendmentSearch) {
     const items = ids.length
       ? records(
           db,
-          `SELECT ${fields} FROM amendments WHERE rowid IN (${ids.map(() => '?').join(',')}) ORDER BY ${order}`,
+          `SELECT ${fields} FROM amendments WHERE rowid IN (${whereIn(ids)}) ORDER BY ${order}`,
           ...ids,
         )
       : [];
@@ -198,8 +200,16 @@ function normalizeLive(
 
 export async function getAmendments(values: string[], signal: AbortSignal) {
   signal.throwIfAborted();
-  const ids = values.slice(0, 10).map(amendmentId);
+  const ids: string[] = [];
+  const malformed: { id: string; reason: string }[] = [];
+  for (const value of values.slice(0, 10)) {
+    const id = amendmentId(value);
+    if (id) ids.push(id);
+    else malformed.push({ id: value, reason: identifierGuide.amendment });
+  }
   const remaining_ids = values.slice(10);
+  if (!ids.length && !remaining_ids.some(amendmentId))
+    invalidIdentifier('ids', identifierGuide.amendment);
   const { rows, ...provenance } = await readFamily('amendments', undefined, (db) => ({
     rows: ids.map((id) => lookup(db, id)),
   }));
@@ -211,6 +221,7 @@ export async function getAmendments(values: string[], signal: AbortSignal) {
       items: rows.filter((row) => row !== null),
       not_found: ids.filter((_, i) => !rows[i]),
       failures: [],
+      invalid: malformed,
       remaining_ids,
     };
 
@@ -231,7 +242,7 @@ export async function getAmendments(values: string[], signal: AbortSignal) {
       else if (id.startsWith('senat:') || live?.status === 'not_found') not_found.push(id);
       else failures.push({ id, reason: 'live_amendment_unavailable' });
     }
-    return { items, not_found, failures, remaining_ids };
+    return { items, not_found, failures, invalid: malformed, remaining_ids };
   });
   signal.throwIfAborted();
   return result;

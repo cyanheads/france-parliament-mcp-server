@@ -1,4 +1,7 @@
-/** @fileoverview Resolve Assemblée amendment references in one SQLite generation. */
+/**
+ * @fileoverview Resolve Assemblée amendment references in one SQLite generation.
+ * @module services/parliament/assemblee-amendment-lookup
+ */
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { object } from '../assemblee/assemblee-json.js';
 import type { AssembleeAmendmentLookup } from '../assemblee/normalize-assemblee-amendment.js';

@@ -36,8 +36,8 @@ export function records(db: SqliteHandle, sql: string, ...args: SqlValue[]): Dat
     .map(record);
 }
 
-export function whereIn(ids: readonly string[]): string {
-  return ids.map(() => '?').join(',');
+export function whereIn(values: readonly SqlValue[]): string {
+  return values.map(() => '?').join(',');
 }
 
 export class Filters {

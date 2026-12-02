@@ -14,12 +14,21 @@ export const identifierGuide = {
   text: 'Assemblée document UID or senat:YYYY:<text number>, with YYYY the start of the deposit session.',
 };
 
-export function invalid(field: string, message: string): never {
+export function invalid(field: string, message: string, hint?: string): never {
   throw validationError(message, {
     field,
     reason: 'invalid_selector',
-    recovery: { hint: 'Call frparl_list_reference with topic identifiers for accepted forms.' },
+    ...(hint && { recovery: { hint } }),
   });
+}
+
+/** Route identifier syntax errors to the guide independently of the calling tool. */
+export function invalidIdentifier(field: string, message: string): never {
+  return invalid(
+    field,
+    message,
+    'Call frparl_list_reference with topic identifiers for accepted forms.',
+  );
 }
 
 function officialUrl(s: string, field: string): URL | undefined {
@@ -33,7 +42,7 @@ function officialUrl(s: string, field: string): URL | undefined {
     url.port ||
     !/^(?:www\.)?(?:assemblee-nationale|senat)\.fr$/i.test(url.hostname)
   )
-    invalid(field, 'Use an official Assemblée nationale or Sénat URL.');
+    invalidIdentifier(field, 'Use an official Assemblée nationale or Sénat URL.');
   return url;
 }
 const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
@@ -48,13 +57,17 @@ export function memberId(value: string): string {
     if (url.hostname.endsWith('senat.fr') && match?.[1]) return match[1].toUpperCase();
   } else if (/^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value)))
     return value.toUpperCase();
-  return invalid('member_id', identifierGuide.member);
+  return invalidIdentifier('member_id', identifierGuide.member);
 }
 
 export function sessionStart(value: string): string {
   const match = /^(\d{4})(?:-(\d{4}))?$/.exec(value);
   if (!match?.[1] || (match[2] && Number(match[2]) !== Number(match[1]) + 1))
-    invalid('session', 'Use a four-digit session start year or consecutive YYYY-YYYY years.');
+    invalid(
+      'session',
+      'Use a four-digit session start year or consecutive YYYY-YYYY years.',
+      'For the 2025–2026 session, supply 2025 or 2025-2026.',
+    );
   return match[1];
 }
 
@@ -66,13 +79,13 @@ export function voteId(value: string): string {
     url?.hostname.endsWith('senat.fr') &&
     /^\/scrutin-public\/(\d{4})\/(scr(\d{4})-\d+)\.html$/i.exec(url.pathname);
   if (match && match[1] === match[3] && match[2]) return match[2].toLowerCase();
-  return invalid('vote_id', identifierGuide.vote);
+  return invalidIdentifier('vote_id', identifierGuide.vote);
 }
 
-export function amendmentId(value: string): string {
+export function amendmentId(value: string): string | undefined {
   if (/^AMANR\d+L\d+PO\d+[A-Z0-9]+N\d+$/i.test(value)) return value.toUpperCase();
   if (/^senat:amd:\d+$/i.test(value)) return value.toLowerCase();
-  return invalid('ids', identifierGuide.amendment);
+  return undefined;
 }
 
 export function dossierId(db: SqliteHandle, value: string): string {
@@ -98,7 +111,7 @@ export function dossierId(db: SqliteHandle, value: string): string {
     if (/^DLR5L\d+N\d+$/i.test(value)) return value.toUpperCase();
     if (/^[a-z][\w-]*$/i.test(value) && !/^DLR/i.test(value)) return value.toLowerCase();
   }
-  return invalid('dossier_id', identifierGuide.dossier);
+  return invalidIdentifier('dossier_id', identifierGuide.dossier);
 }
 
 /** Return the requested key and both verified aliases when the chambers publish a cross-reference. */

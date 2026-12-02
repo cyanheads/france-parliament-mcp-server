@@ -67,6 +67,68 @@ function readError(result: ToolResult, code: number, message: string, reason?: s
 describe('published mirror', () => {
   toolSnapshot();
 
+  it('preserves repeated amendment IDs in caller order and rejects an entirely malformed request', async () => {
+    readSuccess(await runToolContract(getAmendmentTool, { ids: ['SENAT:AMD:7', 'senat:amd:7'] }), {
+      items: [{ id: 'senat:amd:7' }, { id: 'senat:amd:7' }],
+      not_found: [],
+    });
+    const error = await runToolContract(getAmendmentTool, { ids: Array(11).fill('bogus') });
+    readError(error, JsonRpcErrorCode.ValidationError, 'topic identifiers', 'invalid_selector');
+  });
+
+  it('keeps malformed strings separate and reaches a valid amendment beyond the first window', async () => {
+    const invalidEntry = { id: 'bogus', reason: expect.stringContaining('AMANR') };
+    readSuccess(
+      await runToolContract(getAmendmentTool, { ids: ['bogus', 'SENAT:AMD:7', ' ', 'bogus'] }),
+      {
+        items: [{ id: 'senat:amd:7' }],
+        invalid: [
+          invalidEntry,
+          { id: '', reason: expect.stringContaining('senat:amd:') },
+          invalidEntry,
+        ],
+        not_found: [],
+        failures: [],
+        continuation: null,
+      },
+    );
+    readSuccess(
+      await runToolContract(getAmendmentTool, { ids: [...Array(10).fill('bogus'), 'senat:amd:7'] }),
+      {
+        items: [],
+        invalid: Array(10).fill(invalidEntry),
+        remaining_ids: ['senat:amd:7'],
+        continuation: { tool: 'frparl_get_amendment', args: { ids: ['senat:amd:7'] } },
+      },
+    );
+  });
+
+  it('gives selector-specific recovery in structured errors and rendered text', async () => {
+    for (const [result, hint] of [
+      [await runToolContract(searchVotesTool, { position: 'pour' }), 'Supply member_id'],
+      [
+        await runToolContract(getVoteTool, { session: '2026' }),
+        'supply both Sénat session and number',
+      ],
+      [
+        await runToolContract(searchDossiersTool, {
+          from_date: '2026-12-02',
+          to_date: '2025-12-02',
+        }),
+        'earliest',
+      ],
+      [await runToolContract(searchMembersTool, { query: '!!!' }), 'searchable French name'],
+      [await runToolContract(getMemberTool, { id: 'bogus' }), 'topic identifiers'],
+      [await runToolContract(searchAmendmentsTool, { text_id: '?' }), 'topic identifiers'],
+    ] as const) {
+      readError(result, JsonRpcErrorCode.ValidationError, hint, 'invalid_selector');
+      expect(result.structuredContent).toHaveProperty(
+        'error.data.recovery.hint',
+        expect.stringContaining(hint),
+      );
+    }
+  });
+
   it('searches members with folded terms, cross-chamber identity and committee filters', async () => {
     const result = await runToolContract(searchMembersTool, {
       query: '  EMILE anais  ',
@@ -439,7 +501,7 @@ describe('published mirror', () => {
         'senat:amd:97',
         'senat:amd:96',
         'senat:amd:95',
-        'senat:amd:94',
+        'no such form',
         'senat:amd:93',
       ];
       const result = await runToolContract(getAmendmentTool, { ids });
@@ -465,7 +527,8 @@ describe('published mirror', () => {
             source: expect.objectContaining({ dataset_url: url(liveId) }),
           }),
         ],
-        not_found: [missingId, ...ids.slice(4, 10)],
+        not_found: [missingId, ...ids.slice(4, 9)],
+        invalid: [{ id: 'no such form', reason: expect.stringContaining('AMANR') }],
         failures: [{ id: failedId, reason: 'live_amendment_unavailable' }],
         remaining_ids: ['senat:amd:93'],
       });

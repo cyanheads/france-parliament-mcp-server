@@ -13,6 +13,7 @@ import {
   optionalText,
   pageContext,
   pageOutput,
+  pageTrailer,
   pagination,
   query,
   readOnly,
@@ -20,6 +21,9 @@ import {
   render,
   searchContext,
 } from '../parliament-tool.js';
+
+const stateDescription =
+  'Resolved legislative state: in_progress (under consideration), adopted (approved), promulgated (law formally promulgated), rejected, withdrawn, lapsed (caduc), or merged (Sénat dossier absorbed into another dossier).';
 
 const output = pageOutput(
   z
@@ -30,8 +34,8 @@ const output = pageOutput(
       senat_id: z.string().nullable().describe('Sénat dossier signet when available.'),
       title: z.string().nullable().describe('Published French title.'),
       origin: z.string().nullable().describe('Published origin of the procedure.'),
-      procedure: z.string().nullable().describe('Published procedure code.'),
-      state: z.string().nullable().describe('Latest known legislative state.'),
+      procedure: z.string().nullable().describe('Procedure value used by the search filter.'),
+      state: z.string().nullable().describe(`${stateDescription} Null when unknown.`),
       last_stage: z.string().nullable().describe('Stage of the most recent known act.'),
       last_date: z.string().nullable().describe('Date of the most recent known act.'),
       promulgation_date: z.string().nullable().describe('Promulgation date when recorded.'),
@@ -70,20 +74,19 @@ export const searchDossiersTool = tool('frparl_search_dossiers', {
       .enum(['assemblee', 'senat', 'gouvernement'])
       .optional()
       .describe('Published origin of the procedure.'),
-    procedure: optionalText('Procedure code from frparl_list_reference, topic procedures.'),
+    procedure: optionalText(
+      'Procedure value from dossier search or source code from frparl_list_reference, topic procedures. A source code can match either chamber of a linked dossier.',
+    ),
     state: z
-      .enum(['in_progress', 'adopted', 'promulgated'])
+      .enum(['in_progress', 'adopted', 'promulgated', 'rejected', 'withdrawn', 'lapsed', 'merged'])
       .optional()
-      .describe('Latest known legislative state.'),
+      .describe(stateDescription),
     ...dates,
     ...pagination,
   }),
   output,
   enrichment: pageContext,
-  enrichmentTrailer: {
-    selectors: { render: (value) => JSON.stringify(value) },
-    notices: { render: (value) => JSON.stringify(value) },
-  },
+  enrichmentTrailer: pageTrailer,
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
     const result = await dispatchSearch(

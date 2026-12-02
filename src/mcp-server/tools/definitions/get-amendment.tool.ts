@@ -15,7 +15,7 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
     {
       code: JsonRpcErrorCode.ValidationError,
       reason: 'invalid_selector',
-      when: 'A selector is malformed or conflicts with another selector.',
+      when: 'None of the supplied strings is a well-formed amendment ID.',
       recovery:
         'Use frparl_search_amendments to obtain amendment IDs or consult frparl_list_reference with topic identifiers.',
     },
@@ -28,7 +28,7 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
   ],
   input: z.object({
     ids: z
-      .array(z.string().trim().min(1))
+      .array(z.string().trim())
       .min(1)
       .describe(
         'Assemblée AMANR UIDs or senat:amd:<number> IDs from frparl_search_amendments, in desired order. Extra IDs are returned for a following call.',
@@ -92,6 +92,16 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
       )
       .describe('Amendments found in request order.'),
     not_found: z.array(z.string()).describe('Confirmed missing IDs.'),
+    invalid: z
+      .array(
+        z
+          .object({
+            id: z.string().describe('Malformed input after trimming whitespace.'),
+            reason: z.string().describe('Accepted amendment identifier formats.'),
+          })
+          .describe('One malformed amendment selector.'),
+      )
+      .describe('Malformed strings among the first ten entries, in input order.'),
     failures: z
       .array(
         z

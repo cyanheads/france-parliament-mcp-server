@@ -15,6 +15,7 @@ import {
   optionalText,
   pageContext,
   pageOutput,
+  pageTrailer,
   query,
   readOnly,
   recordChamber,
@@ -116,10 +117,7 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
   }),
   output,
   enrichment: pageContext,
-  enrichmentTrailer: {
-    selectors: { render: (value) => JSON.stringify(value) },
-    notices: { render: (value) => JSON.stringify(value) },
-  },
+  enrichmentTrailer: pageTrailer,
   async handler(input, ctx) {
     const limit = Math.min(
       input.limit ?? (input.include_text ? 10 : 25),

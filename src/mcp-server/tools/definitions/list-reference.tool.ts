@@ -14,7 +14,12 @@ const entry = z
       .string()
       .optional()
       .describe('Chamber whose vocabulary or coverage this entry describes.'),
-    code: z.string().optional().describe('Published reference code.'),
+    code: z
+      .string()
+      .optional()
+      .describe(
+        'Published reference code. For procedures, use this code in frparl_search_dossiers.',
+      ),
     organ_id: z.string().optional().describe('Assemblée organ identifier for a political group.'),
     label: z.string().nullable().optional().describe('Published label for the code, if known.'),
     family: z.string().optional().describe('Record family in a coverage entry.'),
@@ -44,7 +49,10 @@ const entry = z
       .optional()
       .describe('Reason the last refresh failed, when applicable.'),
     rows: z.record(z.string(), z.int()).optional().describe('Imported row counts by table.'),
-    skipped: z.record(z.string(), z.int()).optional().describe('Skipped row counts by reason.'),
+    skipped: z
+      .record(z.string(), z.int())
+      .optional()
+      .describe('Counts by reason of source rows dropped, or imported with a missing link.'),
     pending: z.int().optional().describe('Source records pending import.'),
   })
   .describe('Topic-specific identifier, coverage, source status or vocabulary entry.');
