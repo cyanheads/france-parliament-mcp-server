@@ -14,6 +14,7 @@ import {
   optionalText,
   pageContext,
   pageOutput,
+  pageTrailer,
   pagination,
   query,
   readOnly,
@@ -50,6 +51,11 @@ const output = pageOutput(
         .nullable()
         .optional()
         .describe('Delegated vote indicator when filtering by member, if published.'),
+      cause: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Published Assemblée cause code for the recorded member position.'),
       status: z
         .string()
         .nullable()
@@ -107,7 +113,7 @@ export const searchVotesTool = tool('frparl_search_votes', {
       .boolean()
       .optional()
       .describe(
-        'Keep recorded positions differing from a known group majority. Requires member_id.',
+        'Keep recorded positions differing from a known group majority, excluding non-votes marked with an institutional cause or status. Requires member_id.',
       ),
     outcome: z.enum(['adopted', 'rejected']).optional().describe('Announced result.'),
     type: z.enum(['ordinaire', 'solennel', 'censure']).optional().describe('Assemblée vote type.'),
@@ -117,10 +123,7 @@ export const searchVotesTool = tool('frparl_search_votes', {
   }),
   output,
   enrichment: pageContext,
-  enrichmentTrailer: {
-    selectors: { render: (value) => JSON.stringify(value) },
-    notices: { render: (value) => JSON.stringify(value) },
-  },
+  enrichmentTrailer: pageTrailer,
   async handler(input, ctx) {
     const limit = Math.min(input.limit ?? 25, 100);
     const result = await dispatchSearch(

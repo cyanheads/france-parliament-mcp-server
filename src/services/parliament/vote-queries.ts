@@ -70,9 +70,13 @@ export function searchVotes(input: VoteSearch) {
       f.add(`p.member_id IN (${whereIn(ids)})`, ...ids);
       f.eq('p.position', input.position);
       if (input.against_group)
-        f.add('g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority');
+        f.add(`g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority
+          AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
+            WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
+            WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
+          END,0))`);
       fields +=
-        ',p.member_id,p.position,p.delegation,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance';
+        ',p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance';
     }
     return { ...page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit), applied };
   });
