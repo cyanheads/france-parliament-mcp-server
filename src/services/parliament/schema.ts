@@ -173,9 +173,10 @@ function bridgeDossiers(db: SqliteHandle) {
           hint,
         );
         const key = match?.[2] ?? hint;
+        // Assemblée slugs are stored lowercased; url_an can carry them in any case.
         const candidates = key.toUpperCase().startsWith('DLR')
           ? byId.all(key.toUpperCase())
-          : bySlug.all(key, match?.[1] ?? '17');
+          : bySlug.all(key.toLowerCase(), match?.[1] ?? '17');
         if (candidates.length === 1 && candidates[0]) pairs.push([candidates[0].id, id]);
       }
     }
