@@ -1,7 +1,11 @@
-/** @fileoverview Published generation selection and source status for readers. */
+/**
+ * @fileoverview Published generation selection and source status for readers.
+ * @module services/mirror/catalog
+ */
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { configurationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 
 export interface SourceStatus {
@@ -22,12 +26,21 @@ export interface SourceStatus {
   source_id: string;
 }
 
-/** Resolve the same persistent path for the server, npm CLI and bundle. */
+/**
+ * Resolve the same persistent path for the server, npm CLI and bundle. A leading `~` expands to
+ * the home directory. Throws a configuration error for any other relative `FRPARL_DATA_DIR`, since
+ * each process would resolve it against its own working directory and read a different mirror.
+ */
 export function mirrorDataDir(): string {
-  return resolve(
-    process.env.FRPARL_DATA_DIR ||
-      join(homedir(), '.local', 'share', 'france-parliament-mcp-server'),
-  );
+  const configured = process.env.FRPARL_DATA_DIR?.trim();
+  if (!configured) return join(homedir(), '.local', 'share', 'france-parliament-mcp-server');
+  const path = configured.replace(/^~(?=\/|$)/, homedir());
+  if (!isAbsolute(path)) {
+    throw configurationError(
+      `FRPARL_DATA_DIR must be an absolute path; got "${configured}". Set the same absolute path for the mirror CLI and the MCP client.`,
+    );
+  }
+  return resolve(path);
 }
 
 /** Open SQLite using a runtime builtin, including on native-addon-free installs. */
