@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:35:29
+Generated on: 2026-12-02 11:59:00
 
 ```text
 france-parliament-mcp-server/
@@ -25,6 +25,7 @@ france-parliament-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
