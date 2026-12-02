@@ -1,0 +1,141 @@
+/**
+ * @fileoverview Find amendments by bill, text, author, division, stage, fate, or French words in the amendment. Use returned IDs with frparl_get_amendment to read the full record.
+ * @module mcp-server/tools/definitions/search-amendments
+ */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { searchAmendments } from '../../../services/parliament/amendment-queries.js';
+import {
+  chamber,
+  dates,
+  offset,
+  optionalText,
+  pageContext,
+  pageOutput,
+  query,
+  readOnly,
+  recordChamber,
+  render,
+  searchContext,
+} from '../parliament-tool.js';
+
+const output = pageOutput(
+  z
+    .looseObject({
+      id: z.string().describe('Amendment ID for frparl_get_amendment.'),
+      chamber: recordChamber,
+      number: z.string().nullable().describe('Published amendment number on the text.'),
+      text_id: z.string().nullable().describe('Chamber identifier of the amended text.'),
+      public_text_id: z
+        .string()
+        .nullable()
+        .describe('Public text identifier usable as a text_id filter.'),
+      dossier_id: z.string().nullable().describe('Linked legislative dossier ID.'),
+      article: z.string().nullable().describe('Published division or article being amended.'),
+      author_id: z.string().nullable().describe('Lead author’s member ID when identified.'),
+      author: z.string().nullable().describe('Published lead author or author label.'),
+      cosigner_count: z.int().nullable().describe('Known number of cosigners.'),
+      group_code: z.string().nullable().describe('Published political group code.'),
+      filing_date: z.string().nullable().describe('Filing calendar date.'),
+      stage: z.string().nullable().describe('Committee or public sitting stage.'),
+      fate: z.string().nullable().describe('Normalized outcome when recognized.'),
+      raw_fate: z.string().nullable().describe('Published outcome, including unrecognized values.'),
+      official_url: z.string().nullable().describe('Official amendment URL.'),
+      dispositif: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Published proposed text when include_text is true.'),
+      expose: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Published rationale when include_text is true.'),
+    })
+    .describe('Amendment summary.'),
+);
+
+export const searchAmendmentsTool = tool('frparl_search_amendments', {
+  description:
+    'Find amendments by bill, text, author, division, stage, fate, or French words in the amendment. Use returned IDs with frparl_get_amendment to read the full record.',
+  annotations: readOnly,
+  errors: [
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_selector',
+      when: 'A selector is malformed or conflicts with another selector.',
+      recovery:
+        'Choose one text selector, enter searchable French words and order filing dates from earliest to latest. Consult frparl_list_reference with topic identifiers for accepted IDs.',
+    },
+    {
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'mirror_not_ready',
+      when: 'The first import has not published a readable snapshot.',
+      recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
+    },
+  ],
+  input: z.object({
+    query,
+    chamber,
+    text_id: optionalText(
+      'Assemblée document UID or senat:YYYY:number. Omit when using session and text_number.',
+    ),
+    session: optionalText(
+      'Sénat deposit session start year or consecutive YYYY-YYYY. Pair with text_number.',
+    ),
+    text_number: optionalText('Sénat text number. Pair with session.'),
+    dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
+    author_id: optionalText('ID of the author or a cosigner from frparl_search_members.'),
+    group: optionalText('Political group code.'),
+    article: optionalText('Words in the targeted division, such as article 4.'),
+    stage: z
+      .enum(['commission', 'séance', 'seance'])
+      .optional()
+      .describe('Committee or public sitting.'),
+    fate: z
+      .enum(['adopted', 'rejected', 'withdrawn', 'not_moved', 'inadmissible'])
+      .optional()
+      .describe('Normalized outcome.'),
+    include_text: z
+      .boolean()
+      .optional()
+      .describe('Return full dispositif and exposé for every result. Defaults to false.'),
+    ...dates,
+    offset,
+    limit: z
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Rows per page. Defaults to 25 and clamps at 100. With include_text, defaults to 10 and clamps at 25.',
+      ),
+  }),
+  output,
+  enrichment: pageContext,
+  enrichmentTrailer: {
+    selectors: { render: (value) => JSON.stringify(value) },
+    notices: { render: (value) => JSON.stringify(value) },
+  },
+  async handler(input, ctx) {
+    const limit = Math.min(
+      input.limit ?? (input.include_text ? 10 : 25),
+      input.include_text ? 25 : 100,
+    );
+    const stage = input.stage === 'seance' ? 'séance' : input.stage;
+    const selectors = {
+      ...input,
+      stage,
+    };
+    const result = await searchAmendments({ ...selectors, limit });
+    ctx.enrich(
+      searchContext(
+        { ...selectors, ...result.applied },
+        limit,
+        result,
+        'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.',
+      ),
+    );
+    return output.parse(result);
+  },
+  format: render,
+});

@@ -16,6 +16,7 @@
 /coverage/
 /.vitest/
 /node_modules/.vitest-cache/
+/node_modules/better-sqlite3/
 /logs/
 /.cache/
 /.github/

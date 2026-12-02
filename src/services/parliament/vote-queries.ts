@@ -1,0 +1,149 @@
+/**
+ * @fileoverview Search roll calls or a member's record and read published totals, corrections and positions.
+ * @module services/parliament/vote-queries
+ */
+
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import { dossierId, invalid, linkedIds, memberId, voteId } from './identifiers.js';
+import { type Data, Filters, labelMatches, page, readFamily, records, whereIn } from './queries.js';
+import type { Chamber } from './source-contract.js';
+
+interface VoteSearch {
+  against_group?: boolean | undefined;
+  amendment_number?: string | undefined;
+  chamber?: Chamber | undefined;
+  dossier_id?: string | undefined;
+  from_date?: string | undefined;
+  limit: number;
+  member_id?: string | undefined;
+  offset: number;
+  outcome?: string | undefined;
+  position?: string | undefined;
+  query?: string | undefined;
+  to_date?: string | undefined;
+  type?: string | undefined;
+}
+const groupJoin = `LEFT JOIN vote_groups g ON g.vote_id=p.vote_id AND g.group_key=CASE WHEN p.chamber='senat' THEN p.group_code ELSE p.group_key END`;
+export function searchVotes(input: VoteSearch) {
+  if ((input.position || input.against_group) && !input.member_id)
+    invalid('member_id', 'Provide member_id to filter that member’s recorded positions.');
+  if (
+    (input.type && (input.chamber === 'senat' || input.amendment_number)) ||
+    (input.amendment_number && input.chamber === 'assemblee')
+  )
+    invalid(
+      'chamber',
+      'Assemblée vote types and Sénat amendment numbers apply only to their respective chamber.',
+    );
+  const effectiveChamber = input.type
+    ? 'assemblee'
+    : input.amendment_number
+      ? 'senat'
+      : input.chamber;
+  return readFamily('votes', effectiveChamber, (db) => {
+    const applied = {
+      chamber: effectiveChamber,
+      member_id: input.member_id ? memberId(input.member_id) : undefined,
+      dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
+    };
+    const f = new Filters();
+    f.fts('votes', input.query, 'v.rowid');
+    f.eq('v.chamber', input.chamber);
+    f.eq('v.outcome', input.outcome);
+    f.eq('v.vote_type', input.type);
+    f.dates('v.date', input.from_date, input.to_date);
+    if (applied.dossier_id) {
+      const ids = linkedIds(db, 'dossier', applied.dossier_id);
+      f.add(`v.dossier_id IN (${whereIn(ids)})`, ...ids);
+    }
+    if (input.amendment_number)
+      f.add(
+        "v.chamber='senat' AND EXISTS(SELECT 1 FROM vote_amendments a WHERE a.vote_id=v.id AND a.number=? COLLATE NOCASE)",
+        input.amendment_number,
+      );
+    let from = 'votes v';
+    let fields =
+      "v.id,v.chamber,v.number,v.date,v.title,v.outcome,v.vote_type,v.dossier_id,v.vote_link,v.official_url,json_object('tallies',json_extract(v.detail,'$.tallies')) detail";
+    if (applied.member_id) {
+      const ids = linkedIds(db, 'member', applied.member_id);
+      from += ` JOIN vote_positions p ON p.vote_id=v.id ${groupJoin}`;
+      f.add(`p.member_id IN (${whereIn(ids)})`, ...ids);
+      f.eq('p.position', input.position);
+      if (input.against_group)
+        f.add('g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority');
+      fields +=
+        ',p.member_id,p.position,p.delegation,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance';
+    }
+    return { ...page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit), applied };
+  });
+}
+
+function groupCodes(db: SqliteHandle, id: string, filter: string) {
+  const rows = db
+    .prepare<{
+      group_code: string | null;
+      group_key: string;
+      label: string | null;
+    }>(`SELECT g.group_code,g.group_key,coalesce(g.label,o.label,m.label) label FROM vote_groups g
+    LEFT JOIN organs o ON o.id=g.group_code AND o.chamber=g.chamber LEFT JOIN (SELECT organ_id,min(label) label FROM memberships WHERE chamber='senat' AND kind='group' GROUP BY organ_id) m ON m.organ_id=g.group_code WHERE g.vote_id=?`)
+    .all(id);
+  return rows
+    .filter((row) => labelMatches(filter, row.group_code, row.group_key, row.label))
+    .map((row) => row.group_code ?? row.group_key);
+}
+
+export function getVote(
+  value: string,
+  input: {
+    offset: number;
+    positions_limit: number;
+    position?: string | undefined;
+    group?: string | undefined;
+  },
+) {
+  const id = voteId(value);
+  return readFamily('votes', id.startsWith('scr') ? 'senat' : 'assemblee', (db) => {
+    const vote = records(db, 'SELECT * FROM votes WHERE id=?', id)[0];
+    if (!vote) return { found: false, vote: null };
+    const f = new Filters();
+    f.eq('p.vote_id', id);
+    f.eq('p.position', input.position);
+    if (input.group) {
+      const codes = groupCodes(db, id, input.group);
+      if (!codes.length) f.add('0');
+      else
+        f.add(
+          `(p.group_code IN (${whereIn(codes)}) OR p.group_key IN (${whereIn(codes)}))`,
+          ...codes,
+          ...codes,
+        );
+    }
+    const positions = page(
+      db,
+      'p.*,m.name',
+      'vote_positions p LEFT JOIN members m ON m.chamber=p.chamber AND m.id=p.member_id',
+      f,
+      'p.member_id',
+      input.offset,
+      input.positions_limit,
+    );
+    const result: Data = {
+      ...vote,
+      groups: records(db, 'SELECT * FROM vote_groups WHERE vote_id=? ORDER BY group_key', id),
+      corrections: records(
+        db,
+        'SELECT * FROM vote_corrections WHERE vote_id=? ORDER BY ordinal',
+        id,
+      ),
+      amendments: records(
+        db,
+        'SELECT number,amendment_id FROM vote_amendments WHERE vote_id=? ORDER BY number',
+        id,
+      ),
+      positions: positions.items,
+      positions_total: positions.total,
+      next_offset: positions.next_offset,
+    };
+    return { found: true, vote: result };
+  });
+}

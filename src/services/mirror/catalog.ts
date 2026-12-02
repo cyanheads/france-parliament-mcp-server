@@ -1,0 +1,135 @@
+/** @fileoverview Published generation selection and source status for readers. */
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+
+export interface SourceStatus {
+  dataset_url: string;
+  etag: string | null;
+  generation: string | null;
+  last_attempt: string | null;
+  last_error: string | null;
+  last_modified: string | null;
+  last_success: string | null;
+  md5: string | null;
+  pending: number;
+  producer: string;
+  published_at: string | null;
+  revision: string | null;
+  rows: string;
+  skipped: string;
+  source_id: string;
+}
+
+/** Resolve the same persistent path for the server, npm CLI and bundle. */
+export function mirrorDataDir(): string {
+  return resolve(
+    process.env.FRPARL_DATA_DIR ||
+      join(homedir(), '.local', 'share', 'france-parliament-mcp-server'),
+  );
+}
+
+/** Open SQLite using a runtime builtin, including on native-addon-free installs. */
+export async function sqliteOpener(): Promise<(path: string, readOnly: boolean) => SqliteHandle> {
+  const { DatabaseSync } = await import('node:sqlite');
+  return (path, readOnly) => {
+    const db = new DatabaseSync(path, { readOnly, timeout: 10000 });
+    return {
+      exec: (sql) => db.exec(sql),
+      close: () => db.close(),
+      prepare: <T>(sql: string) => {
+        const statement = db.prepare(sql);
+        return {
+          all: (...args) => statement.all(...args) as T[],
+          get: (...args) => statement.get(...args) as T | undefined,
+          run: (...args) => {
+            const result = statement.run(...args);
+            return { changes: Number(result.changes), lastInsertRowid: result.lastInsertRowid };
+          },
+        };
+      },
+      transaction: (fn, mode) => {
+        db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+        try {
+          const value = fn();
+          db.exec('COMMIT');
+          return value;
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+      },
+    };
+  };
+}
+
+const sourceColumns =
+  'source_id,revision,published_at,etag,last_modified,md5,last_success,last_attempt,last_error,skipped,rows,generation,dataset_url,producer,pending';
+
+/** Pin one published SQLite file for a synchronous read, including all joins and counts. */
+export async function withSnapshot<T>(
+  read: (db: SqliteHandle, generation: string, sourceStatus: () => SourceStatus[]) => T,
+  dataDir = mirrorDataDir(),
+): Promise<T | null> {
+  const open = await sqliteOpener();
+  return withCatalog(open, dataDir, (catalog) =>
+    catalog.transaction(() => {
+      const row = catalog
+        .prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1')
+        .get();
+      if (!row?.generation) return null;
+      const snapshot = open(join(dataDir, 'generations', `${row.generation}.sqlite`), true);
+      try {
+        return read(snapshot, row.generation, () =>
+          catalog
+            .prepare<SourceStatus>(`SELECT ${sourceColumns} FROM source_status ORDER BY source_id`)
+            .all(),
+        );
+      } finally {
+        snapshot.close();
+      }
+    }),
+  );
+}
+
+/** Return the latest catalog attempt with the provenance of the data actually being served. */
+export async function readSourceStatus(
+  dataDir = mirrorDataDir(),
+): Promise<{ generation: string | null; sources: SourceStatus[] }> {
+  const open = await sqliteOpener();
+  return (
+    withCatalog(open, dataDir, (db) =>
+      db.transaction(() => ({
+        generation:
+          db
+            .prepare<{ generation: string | null }>('SELECT generation FROM active WHERE id = 1')
+            .get()?.generation ?? null,
+        sources: db
+          .prepare<SourceStatus>(`SELECT ${sourceColumns} FROM source_status ORDER BY source_id`)
+          .all(),
+      })),
+    ) ?? { generation: null, sources: [] }
+  );
+}
+
+function withCatalog<T>(
+  open: Awaited<ReturnType<typeof sqliteOpener>>,
+  dataDir: string,
+  read: (db: SqliteHandle) => T,
+): T | null {
+  let db: SqliteHandle;
+  try {
+    db = open(join(dataDir, 'catalog.sqlite'), true);
+  } catch (error) {
+    if (!existsSync(join(dataDir, 'catalog.sqlite'))) return null;
+    throw error;
+  }
+  try {
+    // A cold reader can briefly see the file before the first schema transaction commits.
+    if (!db.prepare("SELECT name FROM sqlite_master WHERE name = 'active'").get()) return null;
+    return read(db);
+  } finally {
+    db.close();
+  }
+}

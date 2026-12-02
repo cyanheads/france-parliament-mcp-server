@@ -181,6 +181,7 @@ ENV MCP_TRANSPORT_TYPE="http"
 ENV MCP_SESSION_MODE="stateless"
 ENV MCP_LOG_LEVEL="info"
 ENV LOGS_DIR="/var/log/france-parliament-mcp-server"
+ENV FRPARL_DATA_DIR="/usr/src/app/.mirror"
 
 # Expose the port the server listens on
 EXPOSE ${MCP_HTTP_PORT}

@@ -1,9 +1,15 @@
 {
   "france-parliament-mcp-server": {
     "command": "npx",
-    "args": ["-y", "@cyanheads/france-parliament-mcp-server"],
+    "args": [
+      "-y",
+      "@cyanheads/france-parliament-mcp-server"
+    ],
     "env": {
       "MCP_TRANSPORT_TYPE": "stdio"
-    }
+    },
+    "env_vars": [
+      "FRPARL_DATA_DIR"
+    ]
   }
 }

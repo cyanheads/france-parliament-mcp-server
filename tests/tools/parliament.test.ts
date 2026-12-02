@@ -1,0 +1,597 @@
+/**
+ * @fileoverview MCP contracts over a published parliamentary SQLite generation.
+ * @module tests/tools/parliament.test
+ */
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { describe, expect, it, vi } from 'vitest';
+import { getAmendmentTool } from '../../src/mcp-server/tools/definitions/get-amendment.tool.js';
+import { getDossierTool } from '../../src/mcp-server/tools/definitions/get-dossier.tool.js';
+import { getMemberTool } from '../../src/mcp-server/tools/definitions/get-member.tool.js';
+import { getVoteTool } from '../../src/mcp-server/tools/definitions/get-vote.tool.js';
+import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
+import { searchAmendmentsTool } from '../../src/mcp-server/tools/definitions/search-amendments.tool.js';
+import { searchDossiersTool } from '../../src/mcp-server/tools/definitions/search-dossiers.tool.js';
+import { searchMembersTool } from '../../src/mcp-server/tools/definitions/search-members.tool.js';
+import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
+import {
+  amendmentHtml,
+  dossierUrl,
+  memberUrl,
+  toolSnapshot,
+  voteUrl,
+} from '../helpers/tool-snapshot.js';
+
+type ToolResult = Awaited<ReturnType<typeof runToolContract>>;
+
+function readSuccess(result: ToolResult, expected: object) {
+  expect(result.isError, JSON.stringify(result.structuredContent)).toBeFalsy();
+  expect(result.structuredContent).toMatchObject(expected);
+  const first = result.content[0];
+  expect(first?.type).toBe('text');
+  if (first?.type !== 'text') throw new Error('Expected a text content block.');
+  const fenced = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/.exec(first.text);
+  if (!fenced?.[2]) throw new Error('Expected a fenced JSON record.');
+  const rendered: unknown = JSON.parse(fenced[2]);
+  const structured: Record<string, unknown> = Object.fromEntries(
+    Object.entries(result.structuredContent ?? {}),
+  );
+  const { effective_limit, notice, notices, selectors, ...domain } = structured;
+  const voteOffset = Object.hasOwn(domain, 'vote') ? domain.next_offset : undefined;
+  if (Object.hasOwn(domain, 'vote')) delete domain.next_offset;
+  expect(rendered).toEqual(domain);
+  const trailer = result.content
+    .slice(1)
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('\n');
+  if (effective_limit !== undefined) expect(trailer).toContain(String(effective_limit));
+  if (notices !== undefined) expect(trailer).toContain(JSON.stringify(notices));
+  if (selectors !== undefined) expect(trailer).toContain(JSON.stringify(selectors));
+  if (notice !== undefined) expect(trailer).toContain(String(notice));
+  if (voteOffset !== undefined) expect(trailer).toContain(`**next_offset:** ${voteOffset}`);
+  return result.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+}
+
+function readError(result: ToolResult, code: number, message: string, reason?: string) {
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code, ...(reason && { data: { reason } }) },
+  });
+  const text = result.content
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('\n');
+  expect(text).toContain(message);
+  return text;
+}
+
+describe('published mirror', () => {
+  toolSnapshot();
+
+  it('searches members with folded terms, cross-chamber identity and committee filters', async () => {
+    const result = await runToolContract(searchMembersTool, {
+      query: '  EMILE anais  ',
+      group: 'ecologie',
+      department: '69',
+      committee: 'DEVELOPPEMENT durable',
+      limit: 110,
+    });
+    const text = readSuccess(result, {
+      items: [expect.objectContaining({ id: 'PA10', other_id: '12345A', name: 'Émile Anaïs' })],
+      total: 1,
+      next_offset: null,
+      effective_limit: 100,
+      selectors: { query: 'EMILE anais' },
+    });
+    expect(text).toContain('Requested limit 110 was reduced to 100.');
+  });
+
+  it('orders folded member names within status, pages, and distinguishes empty selectors and results', async () => {
+    readSuccess(await runToolContract(searchMembersTool, { query: '', limit: 1 }), {
+      items: [expect.objectContaining({ id: 'PA10' })],
+      total: 3,
+      next_offset: 1,
+    });
+    readSuccess(await runToolContract(searchMembersTool, { limit: 1, offset: 1 }), {
+      items: [expect.objectContaining({ id: 'PA11' })],
+      total: 3,
+      next_offset: 2,
+    });
+    expect(
+      readSuccess(await runToolContract(searchMembersTool, { offset: 3 }), {
+        items: [],
+        total: 3,
+        next_offset: null,
+      }),
+    ).toContain('The offset is past the last match.');
+    expect(
+      readSuccess(await runToolContract(searchMembersTool, { query: 'Introuvable' }), {
+        items: [],
+        total: 0,
+        next_offset: null,
+      }),
+    ).toContain('Try dropping status or committee.');
+    readError(
+      await runToolContract(searchMembersTool, { offset: -1 }),
+      JsonRpcErrorCode.InvalidParams,
+      'offset',
+    );
+  });
+
+  it('resolves a senator profile into two identities, past mandates and vote counts', async () => {
+    const text = readSuccess(await runToolContract(getMemberTool, { id: memberUrl }), {
+      found: true,
+      member: {
+        id: '12345A',
+        identities: [
+          expect.objectContaining({ id: '12345A', profession: 'Enseignant' }),
+          expect.objectContaining({ id: 'PA10', birth: { city: 'Lyon' } }),
+        ],
+        mandates: [
+          expect.objectContaining({ mandate_id: 'MA9' }),
+          expect.objectContaining({ cause: 'Élection' }),
+        ],
+        memberships: [expect.objectContaining({ role: 'Président' })],
+        recorded_positions: [
+          { chamber: 'assemblee', positions: 1 },
+          { chamber: 'senat', positions: 1 },
+        ],
+      },
+    });
+    expect(text).toContain(`](<${memberUrl}>)`);
+    expect(
+      readSuccess(await runToolContract(getMemberTool, { id: 'PA999' }), {
+        found: false,
+        member: null,
+      }),
+    ).toContain('frparl_search_members');
+    readError(
+      await runToolContract(getMemberTool, { id: 'Émile' }),
+      JsonRpcErrorCode.ValidationError,
+      'topic identifiers',
+      'invalid_selector',
+    );
+  });
+
+  it('accepts the official historical Sénat profile path as an identifier', async () => {
+    expect(
+      readSuccess(
+        await runToolContract(getMemberTool, {
+          id: 'https://www.senat.fr/senateur-3eme-republique/clerel_de_tocqueville_hippolyte1539r3.html',
+        }),
+        { found: false, member: null },
+      ),
+    ).toContain('frparl_search_members');
+  });
+
+  it('matches the Sénat title of a merged dossier and uses the later chamber date and JO', async () => {
+    readSuccess(
+      await runToolContract(searchDossiersTool, {
+        query: 'preservation forestiere',
+        state: 'promulgated',
+        procedure: 'PJL',
+        from_date: '2025-02-06',
+        to_date: '2025-02-06',
+        limit: 150,
+      }),
+      {
+        items: [
+          expect.objectContaining({
+            id: 'DLR5L17N10',
+            senat_id: 'pjl24-100',
+            last_date: '2025-02-06',
+            last_stage: 'Promulgation',
+            jo_number: '31',
+            link_source: 'senatChemin',
+          }),
+        ],
+        total: 1,
+        next_offset: null,
+        effective_limit: 100,
+      },
+    );
+    readError(
+      await runToolContract(searchDossiersTool, { from_date: '2025-02-07', to_date: '2025-02-06' }),
+      JsonRpcErrorCode.ValidationError,
+      'from_date must be on or before',
+      'invalid_selector',
+    );
+  });
+
+  it('returns merged dossier history and a callable continuation after the first 25 votes', async () => {
+    const result = await runToolContract(getDossierTool, { id: dossierUrl });
+    const text = readSuccess(result, {
+      found: true,
+      dossier: {
+        id: 'pjl24-100',
+        link_source: 'senatChemin',
+        vote_total: 26,
+        timeline: [
+          expect.objectContaining({ event_id: 'E1' }),
+          expect.objectContaining({ event_id: 'E2', parent_id: 'E1' }),
+        ],
+        event_texts: [expect.objectContaining({ event_id: 'E1', text_id: 'PRJLANR5L17B0100' })],
+        vote_continuation: {
+          tool: 'frparl_search_votes',
+          args: { dossier_id: 'pjl24-100', offset: 25 },
+        },
+      },
+    });
+    expect(result.structuredContent).toHaveProperty('dossier.votes.length', 25);
+    expect(text).toContain(`](<${dossierUrl}>)`);
+    readSuccess(await runToolContract(searchVotesTool, { dossier_id: 'pjl24-100', offset: 25 }), {
+      items: [expect.objectContaining({ id: 'VTANR5L17V1' })],
+      total: 26,
+      next_offset: null,
+    });
+    expect(
+      readSuccess(await runToolContract(getDossierTool, { id: 'pjl24-999' }), {
+        found: false,
+        dossier: null,
+      }),
+    ).toContain('frparl_search_dossiers');
+    readError(
+      await runToolContract(getDossierTool, { id: '' }),
+      JsonRpcErrorCode.InvalidParams,
+      'id',
+    );
+  });
+
+  it('filters a bridged member vote by actual group disagreement and offers stale-data provenance', async () => {
+    const text = readSuccess(
+      await runToolContract(searchVotesTool, {
+        dossier_id: 'DLR5L17N10',
+        member_id: 'PA10',
+        position: 'pour',
+        against_group: true,
+        query: 'forets',
+        amendment_number: 'i-7',
+        limit: 150,
+      }),
+      {
+        items: [
+          expect.objectContaining({
+            id: 'scr2024-7',
+            member_id: '12345A',
+            position: 'pour',
+            group_majority: 'contre',
+            majority_provenance: 'derived',
+            delegation: 1,
+            tallies: { pour: 1, contre: 2 },
+          }),
+        ],
+        total: 1,
+        next_offset: null,
+        effective_limit: 100,
+        sources: [expect.objectContaining({ last_updated: '2025-02-10' })],
+        refresh_warnings: [expect.stringContaining('sn-dosleg')],
+      },
+    );
+    expect(text).toContain('Serving the last verified snapshot');
+    expect(text).toContain(`](<${voteUrl}>)`);
+    readError(
+      await runToolContract(searchVotesTool, { against_group: true }),
+      JsonRpcErrorCode.ValidationError,
+      'Provide member_id',
+      'invalid_selector',
+    );
+    readError(
+      await runToolContract(searchVotesTool, { chamber: 'senat', type: 'solennel' }),
+      JsonRpcErrorCode.ValidationError,
+      'respective chamber',
+      'invalid_selector',
+    );
+  });
+
+  it('pages named vote positions without dropping totals, corrections, groups or related amendments', async () => {
+    const first = readSuccess(
+      await runToolContract(getVoteTool, {
+        session: '2024-2025',
+        number: 7,
+        positions_limit: 1,
+        group: 'ecologie',
+      }),
+      {
+        found: true,
+        effective_limit: 1,
+        vote: {
+          id: 'scr2024-7',
+          tallies: { pour: 1, contre: 2 },
+          next_offset: 1,
+          positions_total: 2,
+          positions: [
+            expect.objectContaining({ member_id: '12345A', delegation: 1, status: 'délégué' }),
+          ],
+          groups: [expect.objectContaining({ majority: 'contre', provenance: 'derived' })],
+          corrections: [expect.objectContaining({ member_id: '12345A' })],
+          amendments: [{ number: 'I-7', amendment_id: 'senat:amd:7' }],
+        },
+      },
+    );
+    expect(first).toContain(`](<${voteUrl}>)`);
+    expect(
+      readSuccess(
+        await runToolContract(getVoteTool, { id: voteUrl, offset: 1, positions_limit: 601 }),
+        {
+          found: true,
+          effective_limit: 600,
+          vote: {
+            next_offset: null,
+            positions_total: 2,
+            positions: [
+              expect.objectContaining({ member_id: '12346A', position: 'contre', name: null }),
+            ],
+          },
+        },
+      ),
+    ).toContain('maximum is 600');
+    readSuccess(await runToolContract(getVoteTool, { id: voteUrl, offset: 2 }), {
+      found: true,
+      vote: { positions: [], next_offset: null, positions_total: 2 },
+    });
+    expect(
+      readSuccess(await runToolContract(getVoteTool, { id: 'scr2024-99' }), {
+        found: false,
+        vote: null,
+      }),
+    ).toContain('frparl_search_votes');
+    readError(
+      await runToolContract(getVoteTool, { id: voteUrl, session: '2024', number: 7 }),
+      JsonRpcErrorCode.ValidationError,
+      'Provide either a vote ID',
+      'invalid_selector',
+    );
+  });
+
+  it('searches indexed amendment text and division, matches a bridged cosigner and preserves raw fate', async () => {
+    const args = {
+      query: 'PROTECTION forets',
+      article: 'apres article 4',
+      session: '2024-2025',
+      text_number: '100',
+      author_id: 'PA10',
+      dossier_id: 'DLR5L17N10',
+      stage: 'seance' as const,
+    };
+    const summary = await runToolContract(searchAmendmentsTool, args);
+    expect(
+      readSuccess(summary, {
+        items: [
+          expect.objectContaining({ id: 'senat:amd:7', fate: null, raw_fate: 'Sort inédit' }),
+        ],
+        total: 1,
+        next_offset: null,
+        effective_limit: 25,
+      }),
+    ).not.toContain('Texte intégral.');
+    expect(summary.structuredContent).not.toHaveProperty('items.0.dispositif');
+    readSuccess(await runToolContract(searchAmendmentsTool, { ...args, limit: 150 }), {
+      effective_limit: 100,
+    });
+    const full = await runToolContract(searchAmendmentsTool, {
+      ...args,
+      include_text: true,
+      limit: 101,
+    });
+    expect(
+      readSuccess(full, {
+        effective_limit: 25,
+        items: [
+          expect.objectContaining({
+            dispositif: amendmentHtml,
+            expose: 'Motif des forêts',
+          }),
+        ],
+      }),
+    ).toContain(JSON.stringify(amendmentHtml));
+    readSuccess(await runToolContract(searchAmendmentsTool, { ...args, include_text: true }), {
+      effective_limit: 10,
+    });
+    readError(
+      await runToolContract(searchAmendmentsTool, { session: '2024' }),
+      JsonRpcErrorCode.ValidationError,
+      'both Sénat session and text_number',
+      'invalid_selector',
+    );
+  });
+
+  it('keeps amendment successes, misses, failures, and overflow distinct in a mixed batch', async () => {
+    const liveId = 'AMANR5L17PO10B100N8';
+    const missingId = 'AMANR5L17PO10B100N9';
+    const failedId = 'AMANR5L17PO10B100N10';
+    const url = (id: string) => `https://www.assemblee-nationale.fr/dyn/opendata/${id}.json`;
+    const http = createFetchMock();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const addRoute = (id: string, response: Response) =>
+      http.route({
+        match: url(id),
+        method: 'GET',
+        respond: () => {
+          // Advance past the host's pacing interval without a timer or wall-clock wait.
+          vi.setSystemTime(Date.now() + 1000);
+          return response;
+        },
+      });
+    addRoute(
+      liveId,
+      Response.json(
+        {
+          amendement: {
+            uid: liveId,
+            texteLegislatifRef: 'PRJLANR5L17B0100',
+            signataires: { auteur: { acteurRef: 'PA10' } },
+            corps: { contenuAuteur: { dispositif: amendmentHtml } },
+          },
+        },
+        { headers: { 'last-modified': 'Tue, 11 Feb 2025 00:00:00 GMT' } },
+      ),
+    );
+    addRoute(missingId, new Response(null, { status: 404 }));
+    addRoute(failedId, new Response(null, { status: 403 }));
+    http.install();
+    try {
+      const ids = [
+        'senat:amd:7',
+        liveId,
+        missingId,
+        failedId,
+        'senat:amd:99',
+        'senat:amd:98',
+        'senat:amd:97',
+        'senat:amd:96',
+        'senat:amd:95',
+        'senat:amd:94',
+        'senat:amd:93',
+      ];
+      const result = await runToolContract(getAmendmentTool, { ids });
+      expect(result.structuredContent).toHaveProperty('continuation', {
+        tool: 'frparl_get_amendment',
+        args: { ids: ['senat:amd:93'] },
+      });
+      const text = readSuccess(result, {
+        items: [
+          expect.objectContaining({
+            id: 'senat:amd:7',
+            dispositif: amendmentHtml,
+            signers: [expect.objectContaining({ member_id: '12345A' })],
+            relations: [{ kind: 'discussion_commune', related_id: 'senat:amd:8' }],
+            votes: [expect.objectContaining({ id: 'scr2024-7', official_url: voteUrl })],
+          }),
+          expect.objectContaining({
+            id: liveId,
+            dossier_id: 'DLR5L17N10',
+            author: 'Émile Anaïs',
+            dispositif: amendmentHtml,
+            expose: null,
+            source: expect.objectContaining({ dataset_url: url(liveId) }),
+          }),
+        ],
+        not_found: [missingId, ...ids.slice(4, 10)],
+        failures: [{ id: failedId, reason: 'live_amendment_unavailable' }],
+        remaining_ids: ['senat:amd:93'],
+      });
+      expect(text).toContain('frparl_search_amendments');
+      expect(text).toContain(`](<${url(liveId)}>)`);
+      expect(text).toContain('frparl_get_amendment');
+      expect(http.calls.map((call) => call.request.url)).toEqual([
+        url(liveId),
+        url(missingId),
+        url(failedId),
+      ]);
+      readError(
+        await runToolContract(getAmendmentTool, { ids: [] }),
+        JsonRpcErrorCode.InvalidParams,
+        'ids',
+      );
+    } finally {
+      http.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns cancellation when a live lookup is interrupted and stops the batch', async () => {
+    const controller = new AbortController();
+    const id = 'AMANR5L17PO10B100N80';
+    const http = createFetchMock([
+      {
+        match: `https://www.assemblee-nationale.fr/dyn/opendata/${id}.json`,
+        respond: () => {
+          controller.abort(new Error('Caller cancelled the amendment lookup'));
+          return new Response(null, { status: 404 });
+        },
+      },
+    ]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Move past any pacing state left by the earlier synthetic HTTP requests.
+    vi.setSystemTime(Date.now() + 60_000);
+    http.install();
+    try {
+      readError(
+        await runToolContract(
+          getAmendmentTool,
+          { ids: [id, 'AMANR5L17PO10B100N81'] },
+          { context: { signal: controller.signal } },
+        ),
+        JsonRpcErrorCode.RequestCancelled,
+        'Caller cancelled the amendment lookup',
+      );
+      expect(http.calls).toHaveLength(1);
+    } finally {
+      http.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns measured coverage, counted skips, source dates and nested act codes', async () => {
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'coverage' }), {
+      topic: 'coverage',
+      items: expect.arrayContaining([
+        {
+          chamber: 'senat',
+          family: 'votes',
+          stage: null,
+          first_date: '2025-02-01',
+          last_date: '2025-02-01',
+          records: 1,
+        },
+      ]),
+      notice: null,
+    });
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'data_status' }), {
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          source_id: 'sn-dosleg',
+          revision: 'v1',
+          last_error: 'HTTP 502',
+          rows: { votes: 1 },
+          skipped: { invalid_id: 2 },
+        }),
+      ]),
+    });
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'act_codes' }), {
+      items: [{ chamber: 'assemblee', code: 'DEPOT', label: 'Dépôt', parent: { code: 'LECTURE' } }],
+    });
+    readError(
+      await runToolContract(listReferenceTool, { topic: 'invented' as 'coverage' }),
+      JsonRpcErrorCode.InvalidParams,
+      'topic',
+    );
+  });
+});
+
+describe('cold mirror', () => {
+  toolSnapshot(false);
+
+  it('returns immutable vote codes before the first import', async () => {
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'vote_codes' }), {
+      topic: 'vote_codes',
+      items: expect.arrayContaining([
+        expect.objectContaining({ chamber: 'senat', code: '1', label: 'Pour' }),
+      ]),
+    });
+  });
+
+  it('keeps identifiers and coverage available before the first import', async () => {
+    expect(
+      readSuccess(await runToolContract(listReferenceTool, { topic: 'identifiers' }), {
+        sources: [],
+        items: expect.arrayContaining([expect.objectContaining({ entity: 'amendment' })]),
+      }),
+    ).toContain('mirror:init');
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'coverage' }), {
+      items: expect.arrayContaining([
+        expect.objectContaining({ chamber: 'senat', family: 'amendments' }),
+      ]),
+    });
+  });
+
+  it('returns typed initialization recovery for required data on both surfaces', async () => {
+    const result = await runToolContract(searchMembersTool, {});
+    expect(
+      readError(result, JsonRpcErrorCode.ServiceUnavailable, 'mirror:init', 'mirror_not_ready'),
+    ).toContain('data_status');
+    expect(result.structuredContent).toHaveProperty(
+      'error.data.recovery.hint',
+      expect.stringContaining('mirror:init'),
+    );
+  });
+});

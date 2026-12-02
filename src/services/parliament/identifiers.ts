@@ -1,0 +1,112 @@
+/**
+ * @fileoverview Resolve the public identifiers used across parliamentary queries.
+ * @module services/parliament/identifiers
+ */
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+
+export const identifierGuide = {
+  member: 'Assemblée PA ID, six-character Sénat matricule, or official senator profile URL.',
+  dossier: 'Assemblée DLR UID, Sénat dossier signet, or official dossier URL from either chamber.',
+  vote: 'Assemblée VTANR UID, scrYYYY-N, or the official Sénat scrutin-public page URL.',
+  amendment:
+    'Assemblée AMANR UID or senat:amd:<numeric amendment ID>. Filed amendment numbers alone repeat.',
+  text: 'Assemblée document UID or senat:YYYY:<text number>, with YYYY the start of the deposit session.',
+};
+
+export function invalid(field: string, message: string): never {
+  throw validationError(message, {
+    field,
+    reason: 'invalid_selector',
+    recovery: { hint: 'Call frparl_list_reference with topic identifiers for accepted forms.' },
+  });
+}
+
+function officialUrl(s: string, field: string): URL | undefined {
+  if (!s.includes('://')) return undefined;
+  const url = URL.parse(s);
+  if (
+    !url ||
+    !['https:', 'http:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !/^(?:www\.)?(?:assemblee-nationale|senat)\.fr$/i.test(url.hostname)
+  )
+    invalid(field, 'Use an official Assemblée nationale or Sénat URL.');
+  return url;
+}
+const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
+
+export function memberId(value: string): string {
+  const url = officialUrl(value, 'member_id');
+  if (url) {
+    const match =
+      /^\/senateur(?:-3eme-republique)?\/[^/]*?((?:\d{5}[a-z0-9]|\d{4}[a-z]\d))\.html$/i.exec(
+        url.pathname,
+      );
+    if (url.hostname.endsWith('senat.fr') && match?.[1]) return match[1].toUpperCase();
+  } else if (/^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value)))
+    return value.toUpperCase();
+  return invalid('member_id', identifierGuide.member);
+}
+
+export function sessionStart(value: string): string {
+  const match = /^(\d{4})(?:-(\d{4}))?$/.exec(value);
+  if (!match?.[1] || (match[2] && Number(match[2]) !== Number(match[1]) + 1))
+    invalid('session', 'Use a four-digit session start year or consecutive YYYY-YYYY years.');
+  return match[1];
+}
+
+export function voteId(value: string): string {
+  if (/^VTANR5L\d+V\d+$/i.test(value)) return value.toUpperCase();
+  if (/^scr\d{4}-\d+$/i.test(value)) return value.toLowerCase();
+  const url = officialUrl(value, 'vote_id');
+  const match =
+    url?.hostname.endsWith('senat.fr') &&
+    /^\/scrutin-public\/(\d{4})\/(scr(\d{4})-\d+)\.html$/i.exec(url.pathname);
+  if (match && match[1] === match[3] && match[2]) return match[2].toLowerCase();
+  return invalid('vote_id', identifierGuide.vote);
+}
+
+export function amendmentId(value: string): string {
+  if (/^AMANR\d+L\d+PO\d+[A-Z0-9]+N\d+$/i.test(value)) return value.toUpperCase();
+  if (/^senat:amd:\d+$/i.test(value)) return value.toLowerCase();
+  return invalid('ids', identifierGuide.amendment);
+}
+
+export function dossierId(db: SqliteHandle, value: string): string {
+  const url = officialUrl(value, 'dossier_id');
+  if (url) {
+    if (url.hostname.endsWith('senat.fr')) {
+      const match = /^\/dossier-legislatif\/([\w-]+)\.html$/i.exec(url.pathname);
+      if (match?.[1]) return match[1].toLowerCase();
+    } else {
+      const match = /^\/(?:dyn\/)?(\d+)\/dossiers\/([\w-]+?)(?:\.asp)?\/?$/i.exec(url.pathname);
+      if (match?.[2]) {
+        if (/^DLR5L\d+N\d+$/i.test(match[2])) return match[2].toUpperCase();
+        return (
+          db
+            .prepare<{ id: string }>(
+              "SELECT id FROM dossiers WHERE chamber='assemblee' AND legislature=? AND slug=? COLLATE NOCASE",
+            )
+            .get(match[1] ?? '', match[2])?.id ?? value
+        );
+      }
+    }
+  } else {
+    if (/^DLR5L\d+N\d+$/i.test(value)) return value.toUpperCase();
+    if (/^[a-z][\w-]*$/i.test(value) && !/^DLR/i.test(value)) return value.toLowerCase();
+  }
+  return invalid('dossier_id', identifierGuide.dossier);
+}
+
+/** Return the requested key and both verified aliases when the chambers publish a cross-reference. */
+export function linkedIds(db: SqliteHandle, kind: 'member' | 'dossier', id: string): string[] {
+  const bridge = db
+    .prepare<{ an_id: string; sn_id: string }>(
+      `SELECT an_id,sn_id FROM ${kind}_bridge WHERE an_id=? OR sn_id=?`,
+    )
+    .get(id, id);
+  return bridge ? [bridge.an_id, bridge.sn_id] : [id];
+}

@@ -1,0 +1,139 @@
+/**
+ * @fileoverview Resolve amendments in request order, including recent Assemblée publications.
+ * @module mcp-server/tools/definitions/get-amendment
+ */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { getAmendments } from '../../../services/parliament/amendment-queries.js';
+import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
+
+export const getAmendmentTool = tool('frparl_get_amendment', {
+  description:
+    'Read published amendments, signers, proposed text and rationale, and linked votes. Resolve up to ten IDs per call, including recent Assemblée publications sourced live when needed.',
+  annotations: { ...readOnly, openWorldHint: true },
+  errors: [
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_selector',
+      when: 'A selector is malformed or conflicts with another selector.',
+      recovery:
+        'Use frparl_search_amendments to obtain amendment IDs or consult frparl_list_reference with topic identifiers.',
+    },
+    {
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'mirror_not_ready',
+      when: 'The first import has not published a readable snapshot.',
+      recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
+    },
+  ],
+  input: z.object({
+    ids: z
+      .array(z.string().trim().min(1))
+      .min(1)
+      .describe(
+        'Assemblée AMANR UIDs or senat:amd:<number> IDs from frparl_search_amendments, in desired order. Extra IDs are returned for a following call.',
+      ),
+  }),
+  output: z.object({
+    items: z
+      .array(
+        z
+          .looseObject({
+            id: z.string().optional().describe('Resolved amendment identifier.'),
+            number: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Published amendment number on the text.'),
+            public_text_id: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Public identifier of the amended text.'),
+            dossier_id: z.string().nullable().optional().describe('Linked legislative dossier ID.'),
+            article: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Published division or article being amended.'),
+            filing_date: z.string().nullable().optional().describe('Filing calendar date.'),
+            stage: z.string().nullable().optional().describe('Committee or public sitting stage.'),
+            fate: z.string().nullable().optional().describe('Normalized outcome when recognized.'),
+            raw_fate: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Published outcome, including unrecognized values.'),
+            dispositif: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Published proposed text, preserving source HTML when present.'),
+            expose: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Published rationale, preserving source HTML when present.'),
+            official_url: z.string().nullable().optional().describe('Official amendment URL.'),
+            signers: z
+              .array(jsonRecord)
+              .optional()
+              .describe('Lead author and cosigners with available member identifiers.'),
+            relations: z
+              .array(jsonRecord)
+              .optional()
+              .describe('Published relationships to other amendments.'),
+            votes: z.array(jsonRecord).optional().describe('Linked roll calls where resolved.'),
+            source: jsonRecord
+              .optional()
+              .describe('Individual source attribution when retrieved live.'),
+          })
+          .describe('Full amendment record with source-specific fields.'),
+      )
+      .describe('Amendments found in request order.'),
+    not_found: z.array(z.string()).describe('Confirmed missing IDs.'),
+    failures: z
+      .array(
+        z
+          .object({
+            id: z.string().describe('Requested amendment ID.'),
+            reason: z
+              .string()
+              .describe(
+                'The live_amendment_unavailable reason means the lookup could not finish. Retry that ID.',
+              ),
+          })
+          .describe('A retryable live lookup failure.'),
+      )
+      .describe('Unconfirmed IDs whose live lookup failed and can be retried.'),
+    remaining_ids: z
+      .array(z.string())
+      .describe('IDs beyond the first ten, to pass to the next call.'),
+    ...provenance,
+    continuation: z
+      .object({
+        tool: z.literal('frparl_get_amendment').describe('Tool to continue with.'),
+        args: z
+          .object({ ids: z.array(z.string()).describe('Unprocessed IDs in request order.') })
+          .describe('Arguments for the continuation.'),
+      })
+      .nullable()
+      .describe('Next call when the input exceeded ten IDs.'),
+  }),
+  enrichment: { notice: z.string().nullable().describe('Recovery guidance for missing IDs.') },
+  async handler({ ids }, ctx) {
+    const result = await getAmendments(ids, ctx.signal);
+    ctx.enrich({
+      notice: result.not_found.length
+        ? 'Use frparl_search_amendments to discover matching IDs.'
+        : null,
+    });
+    return {
+      ...result,
+      continuation: result.remaining_ids.length
+        ? { tool: 'frparl_get_amendment' as const, args: { ids: result.remaining_ids } }
+        : null,
+    };
+  },
+  format: render,
+});

@@ -1,0 +1,97 @@
+/**
+ * @fileoverview Find legislative dossiers across both chambers by French title, procedure, state, origin or latest act date. Explicitly linked dossiers appear once.
+ * @module mcp-server/tools/definitions/search-dossiers
+ */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { searchDossiers } from '../../../services/parliament/dossier-queries.js';
+import {
+  dates,
+  optionalText,
+  pageContext,
+  pageOutput,
+  pagination,
+  query,
+  readOnly,
+  recordChamber,
+  render,
+  searchContext,
+} from '../parliament-tool.js';
+
+const output = pageOutput(
+  z
+    .looseObject({
+      id: z.string().describe('Dossier ID for frparl_get_dossier.'),
+      chamber: recordChamber,
+      assemblee_id: z.string().nullable().describe('Assemblée dossier UID when available.'),
+      senat_id: z.string().nullable().describe('Sénat dossier signet when available.'),
+      title: z.string().nullable().describe('Published French title.'),
+      origin: z.string().nullable().describe('Published origin of the procedure.'),
+      procedure: z.string().nullable().describe('Published procedure code.'),
+      state: z.string().nullable().describe('Latest known legislative state.'),
+      last_stage: z.string().nullable().describe('Stage of the most recent known act.'),
+      last_date: z.string().nullable().describe('Date of the most recent known act.'),
+      promulgation_date: z.string().nullable().describe('Promulgation date when recorded.'),
+      jo_number: z.string().nullable().describe('Journal officiel number when recorded.'),
+      link_source: z
+        .string()
+        .describe('Published cross-chamber reference: senatChemin, url_an, or none.'),
+      official_url: z.string().nullable().describe('Official dossier URL.'),
+    })
+    .describe('Legislative dossier summary.'),
+);
+
+export const searchDossiersTool = tool('frparl_search_dossiers', {
+  description:
+    'Find legislative dossiers across both chambers by French title, procedure, state, origin or latest act date. Explicitly linked dossiers appear once.',
+  annotations: readOnly,
+  errors: [
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_selector',
+      when: 'A selector is malformed or conflicts with another selector.',
+      recovery:
+        'Use French title words and place the earliest act date in from_date and latest in to_date.',
+    },
+    {
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'mirror_not_ready',
+      when: 'The first import has not published a readable snapshot.',
+      recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
+    },
+  ],
+  input: z.object({
+    query,
+    origin: z
+      .enum(['assemblee', 'senat', 'gouvernement'])
+      .optional()
+      .describe('Published origin of the procedure.'),
+    procedure: optionalText('Procedure code from frparl_list_reference, topic procedures.'),
+    state: z
+      .enum(['in_progress', 'adopted', 'promulgated'])
+      .optional()
+      .describe('Latest known legislative state.'),
+    ...dates,
+    ...pagination,
+  }),
+  output,
+  enrichment: pageContext,
+  enrichmentTrailer: {
+    selectors: { render: (value) => JSON.stringify(value) },
+    notices: { render: (value) => JSON.stringify(value) },
+  },
+  async handler(input, ctx) {
+    const limit = Math.min(input.limit ?? 25, 100);
+    const result = await searchDossiers({ ...input, limit });
+    ctx.enrich(
+      searchContext(
+        input,
+        limit,
+        result,
+        'Try French title words, remove the date filter, or consult frparl_list_reference procedures.',
+      ),
+    );
+    return output.parse(result);
+  },
+  format: render,
+});

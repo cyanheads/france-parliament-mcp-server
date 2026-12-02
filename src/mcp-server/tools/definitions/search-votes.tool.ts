@@ -1,0 +1,137 @@
+/**
+ * @fileoverview Search roll calls by topic, dossier, dates, or outcome. Set member_id for a voting record and against_group to find departures from the member’s group majority.
+ * @module mcp-server/tools/definitions/search-votes
+ */
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { searchVotes } from '../../../services/parliament/vote-queries.js';
+import {
+  chamber,
+  dates,
+  optionalText,
+  pageContext,
+  pageOutput,
+  pagination,
+  query,
+  readOnly,
+  recordChamber,
+  render,
+  searchContext,
+} from '../parliament-tool.js';
+
+const output = pageOutput(
+  z
+    .looseObject({
+      id: z.string().describe('Roll-call ID for frparl_get_vote.'),
+      chamber: recordChamber,
+      number: z.string().nullable().describe('Published roll-call number.'),
+      date: z.string().nullable().describe('Roll-call calendar date.'),
+      title: z.string().nullable().describe('Published French title.'),
+      outcome: z.string().nullable().describe('Announced result.'),
+      vote_type: z.string().nullable().describe('Published vote type where supplied.'),
+      dossier_id: z.string().nullable().describe('Linked legislative dossier ID.'),
+      vote_link: z.string().nullable().describe('Provenance of the dossier link where supplied.'),
+      official_url: z.string().nullable().describe('Official roll-call URL.'),
+      tallies: z
+        .json()
+        .nullable()
+        .describe('Published roll-call counts keyed by measure or voting position.'),
+      member_id: z.string().optional().describe('Matched identity when filtering by member.'),
+      position: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Recorded voting position when filtering by member.'),
+      delegation: z
+        .int()
+        .nullable()
+        .optional()
+        .describe('Delegated vote indicator when filtering by member, if published.'),
+      status: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Published voting status when filtering by member.'),
+      group_code: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Member’s known group at the vote, when filtering by member.'),
+      group_majority: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Known group majority position when filtering by member.'),
+      majority_provenance: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('Source of the group majority when filtering by member.'),
+    })
+    .describe('Roll-call summary, with voting position fields when filtered by member.'),
+);
+
+export const searchVotesTool = tool('frparl_search_votes', {
+  description:
+    'Search roll calls by topic, dossier, dates, or outcome. Set member_id for a voting record and against_group to find departures from the member’s group majority.',
+  annotations: readOnly,
+  errors: [
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_selector',
+      when: 'A selector is malformed or conflicts with another selector.',
+      recovery:
+        'Use title words and an ordered date range. Supply member_id for position filters and keep chamber-specific filters within their chamber.',
+    },
+    {
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'mirror_not_ready',
+      when: 'The first import has not published a readable snapshot.',
+      recovery: 'Check frparl_list_reference with topic data_status for initialization guidance.',
+    },
+  ],
+  input: z.object({
+    query,
+    chamber,
+    dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
+    member_id: optionalText('Official Sénat profile URL or ID from frparl_search_members.'),
+    position: z
+      .enum(['pour', 'contre', 'abstention', 'non_votant'])
+      .optional()
+      .describe('Member position. Requires member_id.'),
+    against_group: z
+      .boolean()
+      .optional()
+      .describe(
+        'Keep recorded positions differing from a known group majority. Requires member_id.',
+      ),
+    outcome: z.enum(['adopted', 'rejected']).optional().describe('Announced result.'),
+    type: z.enum(['ordinaire', 'solennel', 'censure']).optional().describe('Assemblée vote type.'),
+    amendment_number: optionalText('Amendment number named by the Sénat, for example I-664.'),
+    ...dates,
+    ...pagination,
+  }),
+  output,
+  enrichment: pageContext,
+  enrichmentTrailer: {
+    selectors: { render: (value) => JSON.stringify(value) },
+    notices: { render: (value) => JSON.stringify(value) },
+  },
+  async handler(input, ctx) {
+    const limit = Math.min(input.limit ?? 25, 100);
+    const result = await searchVotes({ ...input, limit });
+    ctx.enrich(
+      searchContext(
+        { ...input, ...result.applied },
+        limit,
+        result,
+        'Try the French vote title or broaden the dates. Some roll calls lack a dossier link.',
+        input.member_id
+          ? 'Assemblée voting records contain named participants. Sénat roll calls generally list the full roster.'
+          : undefined,
+      ),
+    );
+    return output.parse(result);
+  },
+  format: render,
+});
