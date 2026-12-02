@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "france-parliament-mcp-server",
   "version": "0.1.1",
-  "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
+  "description": "Search deputies, senators, bills, roll-call votes, and amendments from France's Assemblée nationale and Sénat via MCP. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "repository": {
     "type": "git",
@@ -35,7 +35,7 @@
     "data_dir": {
       "type": "string",
       "title": "Parliament mirror directory",
-      "description": "Absolute path to the directory populated by mirror:init. Leave empty to use the default location.",
+      "description": "Absolute path to the directory populated by mirror:init. Leave empty to use ~/.local/share/france-parliament-mcp-server.",
       "required": false,
       "default": ""
     }

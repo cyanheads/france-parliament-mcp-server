@@ -1,7 +1,7 @@
 {
   "name": "france-parliament-mcp-server",
   "version": "0.1.1",
-  "description": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
+  "description": "Search deputies, senators, bills, roll-call votes, and amendments from France's Assemblée nationale and Sénat via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -23,13 +23,17 @@
     "streamable-http",
     "france",
     "parliament",
-    "legislation"
+    "legislation",
+    "assemblee-nationale",
+    "senat",
+    "amendments",
+    "open-data"
   ],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "france-parliament-mcp-server",
-    "shortDescription": "Search members, bills, votes, and amendments from both chambers of France’s Parliament via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Follow legislation across the Assemblée nationale and Sénat, inspect roll calls by member or group, and read full amendment text with official source links. Initialize the shared local SQLite mirror from the command line before querying.",
+    "shortDescription": "Search deputies, senators, bills, roll-call votes, and amendments from France's Assemblée nationale and Sénat via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Follow a bill through the Assemblée nationale and Sénat, see how each member or political group voted on a roll call, and read amendment text with official source links. The tools read a local SQLite mirror of the official open data: build it once with npx -y @cyanheads/france-parliament-mcp-server mirror:init before querying.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

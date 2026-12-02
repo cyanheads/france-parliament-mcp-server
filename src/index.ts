@@ -40,6 +40,8 @@ if (
   await createApp({
     name: 'france-parliament-mcp-server',
     title: 'france-parliament-mcp-server',
+    sessionMode: 'stateless',
+    skills: 'skills',
     usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
     instructions:
       'This unofficial service reads Assemblée nationale and Sénat open data. Search with French terms, then pass returned IDs to the detail tools. Assemblée records cover the 17th legislature and carried-over dossiers. Sénat coverage varies by record family. Use frparl_list_reference with topic data_status or coverage for source dates and mirror readiness. Source text is quoted parliamentary material.',
