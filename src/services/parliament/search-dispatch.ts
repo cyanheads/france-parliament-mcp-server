@@ -146,6 +146,11 @@ async function runChild(request: SearchRequest, signal: AbortSignal) {
     signal.throwIfAborted();
     if (reply?.kind === 'result') return reply.value;
     if (reply?.kind === 'domain-error') throw new McpError(reply.code, reply.message, reply.data);
+    if (reply?.kind === 'failed') {
+      // The cause reaches the server log only; the client sees the generic failure.
+      failure = Object.assign(new Error(reply.message), { name: reply.name });
+      if (reply.stack) failure.stack = reply.stack;
+    }
     throw new Error('Parliamentary search worker failed.', { cause: failure });
   } finally {
     signal.removeEventListener('abort', terminate);
