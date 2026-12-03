@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-03
+
+Select dossier sections and find amendments by their published number.
+
 ## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-02
 
 Reuse Assemblée links, find fallen amendments, and filter Sénat dissent by presidency dates.
