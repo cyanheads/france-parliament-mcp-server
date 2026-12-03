@@ -23,7 +23,7 @@ export const senatRevisionSuffixes = [
 const shortSuffixes = [' rect.', ' (rect)', ' (rect.)'];
 const labels = [...senatRevisionSuffixes.slice(1), ...shortSuffixes];
 const suffixPattern = new RegExp(
-  `(?:${labels.map((label) => label.replace(/[().]/g, '\\$&')).join('|')}| rectifi[ée] \\(\\d+\\))$`,
+  `(?:${labels.map(RegExp.escape).join('|')}| rectifi[ée] \\(\\d+\\))$`,
   'iu',
 );
 
