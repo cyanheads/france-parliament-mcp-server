@@ -41,7 +41,7 @@ The [caller guide](./skills/france-parliament-guide/SKILL.md) shows how to trace
 | `frparl_get_dossier` | Follow a bill's timeline across both chambers, with its texts and linked roll calls |
 | `frparl_search_votes` | Find roll calls by title, dossier, date, or outcome, or list one member's voting record |
 | `frparl_get_vote` | Read a roll call's tallies, group breakdown, corrections, and named positions |
-| `frparl_search_amendments` | Find amendments by text, bill, author, group, article, stage, fate, or filing date |
+| `frparl_search_amendments` | Find amendments by published number, text, bill, author, group, article, stage, fate, or filing date |
 | `frparl_get_amendment` | Read up to ten amendments in full: text, rationale, signers, related amendments, and votes |
 | `frparl_list_reference` | Look up identifier formats, code tables, coverage, and mirror status |
 
@@ -52,6 +52,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_search_members` <sub>tool</sub>
 
 - French `query` words plus `chamber`, `status` (`current` / `former`), `group`, `department`, and `committee` filters; 25 rows per page by default, up to 100, continued via `next_offset`
+- Sénat `department` accepts constituency names and INSEE department or territory codes, including `2A` and `971`. Election code `99` selects senators representing French citizens abroad. Their geographic `department_code` is null.
 - Rows carry the `id` for `frparl_get_member`, `other_id` when the chambers publish a link to the same person, and the current or last known group and constituency
 
 ---
@@ -66,6 +67,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_search_dossiers` <sub>tool</sub>
 
 - French title `query` plus `origin` (`assemblee`, `senat`, `gouvernement`), `procedure` (a code from the `procedures` reference topic or a procedure value from a search result), `state` (`in_progress`, `adopted`, `promulgated`, `rejected`, `withdrawn`, `lapsed`, `merged`), and `from_date` / `to_date` on the latest legislative act; 25 rows per page by default, up to 100
+- Activity is measured as of the snapshot publication date in Paris. `last_date` and `last_stage` describe the latest dated act through that day. `next_date` and `next_stage` identify the earliest scheduled act after it.
 - A bill both chambers link to appears once, with `assemblee_id`, `senat_id`, and the `link_source` that joined them (`senatChemin`, `url_an`, or `none`)
 
 ---
@@ -73,6 +75,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_get_dossier` <sub>tool</sub>
 
 - One `id`: an Assemblée `DLR…` UID, a Sénat signet, or an official dossier URL from either chamber
+- Optional `sections` selects `dossiers`, `timeline`, `texts`, `event_texts`, or `votes`. Omit it for the full record. A selected record always carries `id` and `link_source`, and `votes` includes its count and continuation.
 - Returns `found`, the chamber records, the merged timeline, linked texts, official citations, and the newest 25 linked roll calls; `vote_total` counts them all, and `vote_continuation` is a ready `frparl_search_votes` call when more remain
 
 ---
@@ -80,7 +83,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_search_votes` <sub>tool</sub>
 
 - `query`, `chamber`, `dossier_id`, `member_id`, `outcome` (`adopted` / `rejected`), and `from_date` / `to_date`; `type` (`ordinaire`, `solennel`, `censure`) applies to the Assemblée and `amendment_number` to the Sénat; 25 rows per page by default, up to 100
-- With `member_id`, rows add the member's `position`, `group_code`, `group_majority`, and `majority_provenance`; the `position` (`pour`, `contre`, `abstention`, or `non_votant`) and `against_group` filters require `member_id`, and `against_group` keeps positions that differ from a known group majority, excluding non-votes explicitly attributed to parliamentary or government office and non-votes by the serving President of the Sénat. Member rows include the published Assemblée `cause` or Sénat `status`
+- With `member_id`, rows add the member's `position`, `group_code`, `group_majority`, and `majority_provenance`; the `position` (`pour`, `contre`, `abstention`, or `non_votant`) and `against_group` filters require `member_id`, and `against_group` compares Assemblée positions to `counted_majority` (the unique plurality of the original pour, contre and abstention counts) and Sénat positions to the derived group majority, excluding non-votes explicitly attributed to parliamentary or government office and non-votes by the serving President of the Sénat. Member rows include the published Assemblée `cause` or Sénat `status`
 
 ---
 
@@ -95,6 +98,9 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_search_amendments` <sub>tool</sub>
 
 - `query` over the amendment text plus `chamber`, a text (`text_id`, or Sénat `session` with `text_number`), `dossier_id`, `author_id` (cosigners match too), `group`, `article`, `stage` (`commission` or `séance`, also accepted as `seance`), `fate` (`adopted`, `rejected`, `withdrawn`, `not_moved`, `inadmissible`, or `fell`), and filing `from_date` / `to_date`
+- Use `number` for an exact published number within a dossier or text. A base number and its rectified spelling find the same filings. Prefixes such as `II-` and `COM-` matter. The Sénat vote filter `amendment_number` also accepts rectified spellings.
+- Sénat `group` accepts the published amendment code or a matching roster code. Result rows keep the amendment source’s code.
+- On an older mirror, include `text_id` or `dossier_id` when looking up a number. An unscoped number search scans the archive until the next mirror publication adds the number index.
 - `fell` selects amendments marked `Tombé`. Pending and unclassified outcomes, including the Sénat’s `Satisfait ou sans objet`, retain a null `fate`. Rows carry both `fate` and `raw_fate`. Pages default to 25 rows, up to 100
 - `include_text` adds the full `dispositif` and `expose` to each row and lowers the page to 10 by default, up to 25
 

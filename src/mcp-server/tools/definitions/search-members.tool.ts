@@ -32,7 +32,12 @@ const output = pageOutput(
       group_code: z.string().nullable().describe('Current or last known political group code.'),
       group_name: z.string().nullable().describe('Current or last known political group name.'),
       department: z.string().nullable().describe('Published department name.'),
-      department_code: z.string().nullable().describe('Published department code.'),
+      department_code: z
+        .string()
+        .nullable()
+        .describe(
+          'Published Assemblée department code or a Sénat code resolved from the INSEE department and overseas territory lists.',
+        ),
       constituency: z.string().nullable().describe('Published constituency.'),
       first_date: z.string().nullable().describe('Earliest known mandate start date.'),
       last_date: z.string().nullable().describe('Latest known mandate end date.'),
@@ -69,7 +74,9 @@ export const searchMembersTool = tool('frparl_search_members', {
     chamber,
     status: z.enum(['current', 'former']).optional().describe('Current or former member.'),
     group: optionalText('Political group code or words from its name.'),
-    department: optionalText('Department number or name, or Sénat constituency.'),
+    department: optionalText(
+      'Department name or code, or a Sénat constituency name or code. Use 99 for Sénat members representing French citizens abroad.',
+    ),
     committee: optionalText('Committee identifier or words from its name.'),
     ...pagination,
   }),
@@ -82,14 +89,15 @@ export const searchMembersTool = tool('frparl_search_members', {
       { family: 'members', input: { ...input, limit } },
       ctx.signal,
     );
-    ctx.enrich(
-      searchContext(
-        input,
-        limit,
-        result,
-        'Try dropping status or committee. Former deputies outside the 17th legislature roster are absent. See frparl_list_reference groups.',
-      ),
-    );
+    const emptyNotice =
+      input.chamber === 'senat'
+        ? 'Try a Sénat constituency name or code, or broaden the other filters.'
+        : input.chamber === 'assemblee'
+          ? 'Try a department name or code, or broaden the other filters. Former deputies outside the 17th legislature roster are absent.'
+          : input.department
+            ? 'Try a department or constituency name or code, or broaden the other filters.'
+            : 'Try dropping status or committee. Use fewer name words or remove a group filter.';
+    ctx.enrich(searchContext(input, limit, result, emptyNotice));
     return output.parse(result);
   },
   format: render,

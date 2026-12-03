@@ -72,6 +72,13 @@ const output = pageOutput(
         .nullable()
         .optional()
         .describe('Known group majority position when filtering by member.'),
+      counted_majority: z
+        .enum(['pour', 'contre', 'abstention'])
+        .nullable()
+        .optional()
+        .describe(
+          'Unique positive plurality from the original group tally in Assemblée member results. Null for tied, zero or incomplete counts or an unresolved group.',
+        ),
       majority_provenance: z
         .string()
         .nullable()
@@ -114,11 +121,13 @@ export const searchVotesTool = tool('frparl_search_votes', {
       .boolean()
       .optional()
       .describe(
-        'Keep recorded positions differing from a known group majority, excluding non-votes marked with an institutional cause or status and non-votes by the serving President of the Sénat. Requires member_id.',
+        'Keep recorded positions differing from the Assemblée counted plurality or the Sénat group majority, excluding institutional non-votes and non-votes by the serving President of the Sénat. Requires member_id.',
       ),
     outcome: z.enum(['adopted', 'rejected']).optional().describe('Announced result.'),
     type: z.enum(['ordinaire', 'solennel', 'censure']).optional().describe('Assemblée vote type.'),
-    amendment_number: optionalText('Amendment number named by the Sénat, for example I-664.'),
+    amendment_number: optionalText(
+      'Published Sénat amendment number, for example I-664. Matches regardless of case or rectification suffix.',
+    ),
     ...dates,
     ...pagination,
   }),

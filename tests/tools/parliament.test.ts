@@ -64,6 +64,12 @@ function readError(result: ToolResult, code: number, message: string, reason?: s
   return text;
 }
 
+function dossierKeys(result: ToolResult) {
+  const dossier: unknown = Reflect.get(result.structuredContent ?? {}, 'dossier');
+  if (typeof dossier !== 'object' || dossier === null) throw new Error('Expected a dossier.');
+  return Object.keys(dossier).sort();
+}
+
 describe('published mirror', () => {
   toolSnapshot();
 
@@ -335,6 +341,29 @@ describe('published mirror', () => {
       },
     });
     expect(result.structuredContent).toHaveProperty('dossier.votes.length', 25);
+    expect(dossierKeys(result)).toEqual([
+      'dossiers',
+      'event_texts',
+      'id',
+      'link_source',
+      'texts',
+      'timeline',
+      'vote_continuation',
+      'vote_total',
+      'votes',
+    ]);
+    expect(result.structuredContent).toMatchObject({
+      coverage: [],
+      sources: [
+        {
+          producer: 'Sénat',
+          dataset_url: 'https://data.senat.fr/dosleg/',
+          last_updated: '2025-02-10',
+        },
+      ],
+      refresh_warnings: [expect.stringContaining('HTTP 502')],
+      notice: null,
+    });
     expect(text).toContain(`](<${dossierUrl}>)`);
     readSuccess(await runToolContract(searchVotesTool, { dossier_id: 'pjl24-100', offset: 25 }), {
       items: [expect.objectContaining({ id: 'VTANR5L17V1' })],
@@ -351,6 +380,71 @@ describe('published mirror', () => {
       await runToolContract(getDossierTool, { id: '' }),
       JsonRpcErrorCode.InvalidParams,
       'id',
+    );
+  });
+
+  it('returns only selected dossier sections while preserving provenance and vote continuation', async () => {
+    const result = await runToolContract(getDossierTool, {
+      id: dossierUrl,
+      sections: ['dossiers', 'votes', 'votes'],
+    });
+    const text = readSuccess(result, {
+      found: true,
+      dossier: {
+        id: 'pjl24-100',
+        link_source: 'senatChemin',
+        dossiers: [
+          expect.objectContaining({ id: 'DLR5L17N10' }),
+          expect.objectContaining({ id: 'pjl24-100' }),
+        ],
+        vote_total: 26,
+        vote_continuation: {
+          tool: 'frparl_search_votes',
+          args: { dossier_id: 'pjl24-100', offset: 25 },
+        },
+      },
+      coverage: [],
+      sources: [expect.objectContaining({ producer: 'Sénat' })],
+      notice: null,
+      refresh_warnings: [expect.stringContaining('HTTP 502')],
+    });
+    expect(result.structuredContent).toHaveProperty('dossier.votes.length', 25);
+    expect(dossierKeys(result)).toEqual([
+      'dossiers',
+      'id',
+      'link_source',
+      'vote_continuation',
+      'vote_total',
+      'votes',
+    ]);
+    expect(text).toContain(`](<${dossierUrl}>)`);
+    expect(text).not.toContain('PRJLANR5L17B0100');
+  });
+
+  it('returns a minimal dossier, preserves unknown IDs, and validates section names', async () => {
+    const identity = await runToolContract(getDossierTool, { id: dossierUrl, sections: [] });
+    const text = readSuccess(identity, { found: true });
+    expect(identity.structuredContent).toHaveProperty('dossier', {
+      id: 'pjl24-100',
+      link_source: 'senatChemin',
+    });
+    expect(text).not.toContain(dossierUrl);
+    const missing = await runToolContract(getDossierTool, { id: 'pjl24-999', sections: [] });
+    expect(readSuccess(missing, { found: false, dossier: null })).toContain(
+      'frparl_search_dossiers',
+    );
+    const invalidSections: Record<string, unknown> = { sections: ['future'] };
+    readError(
+      await runToolContract(getDossierTool, { id: dossierUrl, ...invalidSections }),
+      JsonRpcErrorCode.InvalidParams,
+      'sections',
+      'invalid_arguments',
+    );
+    readError(
+      await runToolContract(getDossierTool, { id: 'DLRbogus', sections: [] }),
+      JsonRpcErrorCode.ValidationError,
+      'topic identifiers',
+      'invalid_selector',
     );
   });
 

@@ -9,7 +9,10 @@ import {
 } from '../assemblee/normalize-assemblee-amendment.js';
 import { readLiveAmendment } from '../mirror/publication-feed.js';
 import { SourceHttpError } from '../mirror/source-files.js';
+import { filterAmendmentGroups } from '../senat/amendment-groups.js';
+import { amendmentVotes } from '../senat/vote-amendment-links.js';
 import { fallenAmendmentLabel, recoverFallenFate } from './amendment-fates.js';
+import { amendmentNumberKey, baseAmendmentNumber } from './amendment-number.js';
 import { assembleeAmendmentLookup } from './assemblee-amendment-lookup.js';
 import {
   amendmentId,
@@ -44,6 +47,7 @@ interface AmendmentSearch {
   group?: string | undefined;
   include_text?: boolean | undefined;
   limit: number;
+  number?: string | undefined;
   offset: number;
   query?: string | undefined;
   session?: string | undefined;
@@ -69,6 +73,7 @@ export function searchAmendments(input: AmendmentSearch) {
     const applied = {
       text_id: textId,
       session,
+      number: input.number ? baseAmendmentNumber(input.number) : undefined,
       author_id: input.author_id ? memberId(input.author_id) : undefined,
       dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
     };
@@ -76,12 +81,15 @@ export function searchAmendments(input: AmendmentSearch) {
     f.fts('amendments', input.query, 'a.rowid');
     f.eq('a.chamber', input.chamber);
     f.eq('a.public_text_id', textId);
+    f.eq(`(${amendmentNumberKey})`, applied.number);
     f.eq('a.stage', input.stage);
     if (input.fate === 'fell')
       f.add("(a.fate='fell' OR (a.fate IS NULL AND a.raw_fate=?))", fallenAmendmentLabel);
     else f.eq('a.fate', input.fate);
     f.dates('a.filing_date', input.from_date, input.to_date);
-    if (input.group) f.add('a.group_code=? COLLATE NOCASE', input.group);
+    const hasGroupAliases = input.group
+      ? filterAmendmentGroups(db, f, input.group, input.chamber, textId)
+      : false;
     if (input.article) {
       const terms = tokens(input.article);
       if (!terms.length) invalid('article', 'Provide a division name or article number.');
@@ -107,7 +115,10 @@ export function searchAmendments(input: AmendmentSearch) {
       (input.include_text ? ',dispositif,expose' : '');
     // Page narrow keys first so SQLite never sorts the dispositif and exposé of skipped rows.
     const order = 'filing_date DESC,id';
-    const keys = page(db, 'a.rowid AS row_id', 'amendments a', f, order, input.offset, input.limit);
+    const keys =
+      applied.number !== undefined || hasGroupAliases
+        ? amendmentSelectorPage(db, f, input.offset, input.limit)
+        : page(db, 'a.rowid AS row_id', 'amendments a', f, order, input.offset, input.limit);
     const ids = keys.items.map((row) => Number(row.row_id));
     const items = ids.length
       ? records(
@@ -118,6 +129,29 @@ export function searchAmendments(input: AmendmentSearch) {
       : [];
     return { items, total: keys.total, next_offset: keys.next_offset, applied };
   });
+}
+
+function amendmentSelectorPage(db: SqliteHandle, filters: Filters, offset: number, limit: number) {
+  // Count and select from the same narrow match set, including on older snapshots without an index.
+  const rows = db
+    .prepare<{ row_id: number | null; total: number }>(`
+    WITH matched AS MATERIALIZED (
+      SELECT a.rowid AS row_id,filing_date,id FROM amendments a${filters.sql}
+    ), selected AS (
+      SELECT * FROM matched ORDER BY filing_date DESC,id LIMIT ? OFFSET ?
+    ), totals AS (SELECT count(*) AS total FROM matched)
+    SELECT selected.row_id,totals.total FROM totals LEFT JOIN selected ON 1
+    ORDER BY selected.filing_date DESC,selected.id
+  `)
+    .all(...filters.args, limit, offset);
+  const total = rows[0]?.total;
+  if (total === undefined) throw new Error('Missing SQLite count result.');
+  const items = rows.filter((row) => row.row_id !== null);
+  return {
+    items,
+    total,
+    next_offset: offset + items.length < total ? offset + items.length : null,
+  };
 }
 
 function lookup(db: SqliteHandle, id: string): Data | null {
@@ -135,11 +169,7 @@ function lookup(db: SqliteHandle, id: string): Data | null {
       'SELECT kind,related_id FROM amendment_relations WHERE amendment_id=? ORDER BY kind,related_id',
       id,
     ),
-    votes: records(
-      db,
-      'SELECT v.id,v.date,v.title,v.official_url FROM vote_amendments a JOIN votes v ON v.id=a.vote_id WHERE a.amendment_id=? ORDER BY v.date,v.id',
-      id,
-    ),
+    votes: amendmentVotes(db, id),
   };
 }
 

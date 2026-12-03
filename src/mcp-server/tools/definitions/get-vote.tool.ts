@@ -81,7 +81,9 @@ export const getVoteTool = tool('frparl_get_vote', {
         groups: z
           .array(jsonRecord)
           .optional()
-          .describe('Group totals and majority position where known.'),
+          .describe(
+            'Group totals, majority and its provenance. Assemblée groups also include counted_majority from the original tally, null for tied, zero or incomplete counts.',
+          ),
         corrections: z
           .array(jsonRecord)
           .optional()
@@ -89,7 +91,9 @@ export const getVoteTool = tool('frparl_get_vote', {
         amendments: z
           .array(jsonRecord)
           .optional()
-          .describe('Published amendment numbers and linked amendment IDs when resolved.'),
+          .describe(
+            'Published amendment numbers and linked amendment IDs when resolved. For a missing ID, use number and text_id in frparl_search_amendments.',
+          ),
         positions: z
           .array(jsonRecord)
           .optional()

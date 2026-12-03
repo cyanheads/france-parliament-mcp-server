@@ -5,9 +5,9 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { afterEach, beforeEach, vi } from 'vitest';
-import { sqliteOpener } from '../../src/services/mirror/catalog.js';
+import { mirrorDataDir, sqliteOpener } from '../../src/services/mirror/catalog.js';
 import { statusTable } from '../../src/services/mirror/writer-catalog.js';
 import { amendmentColumns, initializeSchema } from '../../src/services/parliament/schema.js';
 
@@ -16,8 +16,18 @@ export const dossierUrl = 'https://www.senat.fr/dossier-legislatif/pjl24-100.htm
 export const voteUrl = 'https://www.senat.fr/scrutin-public/2024/scr2024-7.html';
 export const amendmentHtml = '<p>Protection des forêts.\n```\nTexte intégral.</p>';
 
+/** Modify the generation installed by toolSnapshot for the current test. */
+export async function editToolSnapshot(edit: (db: SqliteHandle) => void): Promise<void> {
+  const db = (await sqliteOpener())(join(mirrorDataDir(), 'generations', 'test.sqlite'), false);
+  try {
+    edit(db);
+  } finally {
+    db.close();
+  }
+}
+
 /** Isolate the production catalog and SQLite readers from the user's mirror. */
-export function toolSnapshot(published = true): void {
+export function toolSnapshot(published = true, publishedAt = '2026-12-03T00:00:00Z'): void {
   let dir: string;
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'frparl-tool-'));
@@ -29,7 +39,9 @@ export function toolSnapshot(published = true): void {
     try {
       catalog.exec(`CREATE TABLE active (id INTEGER PRIMARY KEY, generation TEXT);
         INSERT INTO active VALUES (1, 'test');
+        CREATE TABLE generations (id TEXT PRIMARY KEY, published_at TEXT NOT NULL);
         ${statusTable};`);
+      catalog.prepare("INSERT INTO generations VALUES ('test', ?)").run(publishedAt);
       status(catalog, true);
     } finally {
       catalog.close();

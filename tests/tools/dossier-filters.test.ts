@@ -2,22 +2,17 @@
  * @fileoverview Exercise dossier selector contracts over a published SQLite generation.
  * @module tests/tools/dossier-filters
  */
-import { join } from 'node:path';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it } from 'vitest';
+import { getDossierTool } from '../../src/mcp-server/tools/definitions/get-dossier.tool.js';
 import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchDossiersTool } from '../../src/mcp-server/tools/definitions/search-dossiers.tool.js';
-import { sqliteOpener } from '../../src/services/mirror/catalog.js';
-import { toolSnapshot } from '../helpers/tool-snapshot.js';
+import { editToolSnapshot, toolSnapshot } from '../helpers/tool-snapshot.js';
 
-toolSnapshot();
+toolSnapshot(true, '2025-03-10T23:30:00Z');
 
-beforeEach(async () => {
-  const db = (await sqliteOpener())(
-    join(process.env.FRPARL_DATA_DIR ?? '', 'generations/test.sqlite'),
-    false,
-  );
-  try {
+beforeEach(() =>
+  editToolSnapshot((db) => {
     db.exec(`
       INSERT INTO dossiers(source_id,revision,chamber,id,title,procedure,state,last_date,origin,detail) VALUES
         ('fixture','v1','assemblee','DLR5L17N21','Forêt ordinaire','proposition_de_loi','in_progress','2025-03-01','assemblee','{"procedureParlementaire":{"code":"2"}}'),
@@ -45,10 +40,8 @@ beforeEach(async () => {
         ('fixture','v1','senat','procedures','typloi:dape','Demande d’attribution');
       INSERT INTO dossiers_fts(dossiers_fts) VALUES ('rebuild');
     `);
-  } finally {
-    db.close();
-  }
-});
+  }),
+);
 
 async function search(input: Record<string, unknown>, expected: object) {
   const result = await runToolContract(searchDossiersTool, input);
@@ -66,6 +59,108 @@ async function search(input: Record<string, unknown>, expected: object) {
 }
 
 const item = (id: string, fields: object = {}) => expect.objectContaining({ id, ...fields });
+
+it('uses the pinned Paris date across bridged search, detail, and coverage', async () => {
+  await editToolSnapshot((db) => {
+    db.exec(`
+      INSERT INTO dossiers(source_id,revision,chamber,id,title,last_date,last_stage) VALUES
+        ('fixture','v1','assemblee','DLR5L17N31','Calendrier exemplaire','2025-03-15','Assemblée programmée'),
+        ('fixture','v1','senat','ppl24-301','Calendrier exemplaire','2025-03-14','Sénat programmé'),
+        ('fixture','v1','senat','ppl24-302','Calendrier prochain','2025-03-19','Pas encore');
+      INSERT INTO dossier_bridge VALUES ('DLR5L17N31','ppl24-301','senatChemin');
+      INSERT INTO dossier_events(source_id,revision,chamber,dossier_id,event_id,parent_id,ordinal,date,label) VALUES
+        ('fixture','v1','assemblee','DLR5L17N31','ROOT',NULL,0,NULL,'Commission mixte'),
+        ('fixture','v1','assemblee','DLR5L17N31','MID','ROOT',1,NULL,'Étape intermédiaire'),
+        ('fixture','v1','assemblee','DLR5L17N31','OLD','MID',2,'2025-03-11','Dépôt'),
+        ('fixture','v1','assemblee','DLR5L17N31','FUTURE',NULL,3,'2025-03-15','Assemblée programmée'),
+        ('fixture','v1','senat','ppl24-301','OTHER',NULL,0,'2025-03-11','Rapport Sénat'),
+        ('fixture','v1','senat','ppl24-301','NEXT',NULL,1,'2025-03-14','Sénat programmé'),
+        ('fixture','v1','senat','ppl24-302','ONLY',NULL,0,'2025-03-19','Pas encore');
+      INSERT INTO coverage SELECT chamber,'dossiers',NULL,min(last_date),max(last_date),count(*) FROM dossiers GROUP BY chamber;
+      INSERT INTO dossiers_fts(dossiers_fts) VALUES ('rebuild');
+    `);
+  });
+  const coverage = [
+    expect.objectContaining({ chamber: 'assemblee', last_date: '2025-03-11', records: 6 }),
+    expect.objectContaining({ chamber: 'senat', last_date: '2025-03-11', records: 10 }),
+  ];
+  await search(
+    { query: 'calendrier', from_date: '2025-03-11', to_date: '2025-03-11', limit: 1 },
+    {
+      items: [
+        item('DLR5L17N31', {
+          last_date: '2025-03-11',
+          last_stage: 'Commission mixte',
+          next_date: '2025-03-14',
+          next_stage: 'Sénat programmé',
+        }),
+      ],
+      total: 1,
+      next_offset: null,
+      coverage,
+    },
+  );
+  await search({ query: 'calendrier', from_date: '2025-03-12' }, { items: [], total: 0 });
+  await search(
+    { query: 'calendrier', limit: 1 },
+    {
+      total: 2,
+      next_offset: 1,
+      items: [item('DLR5L17N31')],
+    },
+  );
+  await search(
+    { query: 'calendrier', limit: 1, offset: 1 },
+    {
+      total: 2,
+      next_offset: null,
+      items: [item('ppl24-302', { last_date: null, last_stage: null, next_date: '2025-03-19' })],
+    },
+  );
+  const detail = await runToolContract(getDossierTool, { id: 'DLR5L17N31' });
+  expect(detail.structuredContent).toMatchObject({
+    coverage,
+    dossier: {
+      dossiers: [
+        item('DLR5L17N31', {
+          last_date: '2025-03-11',
+          last_stage: 'Commission mixte',
+          next_date: '2025-03-15',
+        }),
+        item('ppl24-301', {
+          last_date: '2025-03-11',
+          last_stage: 'Rapport Sénat',
+          next_date: '2025-03-14',
+        }),
+      ],
+      timeline: expect.arrayContaining([
+        expect.objectContaining({ event_id: 'NEXT', date: '2025-03-14' }),
+        expect.objectContaining({ event_id: 'ROOT', date: null }),
+      ]),
+    },
+  });
+  const reference = await runToolContract(listReferenceTool, { topic: 'coverage' });
+  expect(reference.structuredContent).toMatchObject({ items: expect.arrayContaining(coverage) });
+  const empty = await runToolContract(getDossierTool, {
+    id: 'ppl24-302',
+    sections: ['votes', 'texts'],
+  });
+  expect(empty.structuredContent).toMatchObject({
+    found: true,
+    dossier: {
+      id: 'ppl24-302',
+      link_source: 'none',
+      texts: [],
+      votes: [],
+      vote_total: 0,
+      vote_continuation: null,
+    },
+  });
+  expect(empty.content[0]).toMatchObject({
+    type: 'text',
+    text: expect.stringContaining('"votes":[]'),
+  });
+});
 
 it('preserves exact displayed procedures and state precedence for linked dossiers', async () => {
   await search(

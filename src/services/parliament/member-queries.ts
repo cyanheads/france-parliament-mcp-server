@@ -14,6 +14,10 @@ import {
   records,
   whereIn,
 } from './queries.js';
+import {
+  senateConstituencyCode,
+  senateOverseasElectorateCode,
+} from './senate-constituency-code.js';
 import type { Chamber } from './source-contract.js';
 
 interface MemberSearch {
@@ -73,18 +77,20 @@ export function searchMembers(input: MemberSearch) {
       CASE WHEN m.chamber='senat' THEN b.an_id ELSE b.sn_id END other_id
       FROM members m LEFT JOIN member_bridge b ON b.an_id=m.id OR b.sn_id=m.id ${f.sql}`)
       .all(...f.args);
-    const hits = rows.filter(
-      (row) =>
-        (!committees || committees.has(row.id)) &&
-        (!input.group || labelMatches(input.group, row.group_code, row.group_name)) &&
-        (!input.department ||
-          labelMatches(
-            input.department,
-            row.department,
-            row.department_code,
-            row.chamber === 'senat' ? row.constituency : null,
-          )),
-    );
+    const department = input.department;
+    const requestedCode = department?.toUpperCase();
+    const hits = rows.filter((row) => {
+      if (committees && !committees.has(row.id)) return false;
+      if (input.group && !labelMatches(input.group, row.group_code, row.group_name)) return false;
+      if (!department) return true;
+      if (row.chamber === 'assemblee') {
+        return labelMatches(department, row.department, row.department_code);
+      }
+      return (
+        labelMatches(department, row.department, row.constituency) ||
+        senateConstituencyCode(row.constituency) === requestedCode
+      );
+    });
     hits.sort(
       (a, b) =>
         Number(b.status === 'current') - Number(a.status === 'current') ||
@@ -92,7 +98,14 @@ export function searchMembers(input: MemberSearch) {
         a.id.localeCompare(b.id),
     );
     return {
-      items: hits.slice(input.offset, input.offset + input.limit).map(record),
+      items: hits.slice(input.offset, input.offset + input.limit).map((row) => {
+        if (row.chamber === 'assemblee') return record(row);
+        const code = senateConstituencyCode(row.constituency);
+        return record({
+          ...row,
+          department_code: code === senateOverseasElectorateCode ? null : code,
+        });
+      }),
       total: hits.length,
       next_offset: input.offset + input.limit < hits.length ? input.offset + input.limit : null,
     };

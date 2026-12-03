@@ -1,12 +1,10 @@
 /** @fileoverview Member voting records and against-group filtering over a published mirror. */
-import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getVoteTool } from '../../src/mcp-server/tools/definitions/get-vote.tool.js';
 import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
-import { mirrorDataDir, sqliteOpener } from '../../src/services/mirror/catalog.js';
-import { toolSnapshot } from '../helpers/tool-snapshot.js';
+import { editToolSnapshot, toolSnapshot } from '../helpers/tool-snapshot.js';
 
 function checkPage(result: Awaited<ReturnType<typeof runToolContract>>, expected: object) {
   expect(result.isError).toBeFalsy();
@@ -26,14 +24,13 @@ function checkNotice(result: Awaited<ReturnType<typeof runToolContract>>, messag
 describe('member departures from the group majority', () => {
   toolSnapshot();
 
-  beforeEach(async () => {
-    const db = (await sqliteOpener())(join(mirrorDataDir(), 'generations', 'test.sqlite'), false);
-    try {
+  beforeEach(() =>
+    editToolSnapshot((db) => {
       db.exec(`UPDATE vote_positions SET status='Président de séance', detail='{"status_code":"8"}'
         WHERE chamber='senat' AND member_id='12345A';`);
       const assemblyGroup = db.prepare(`INSERT INTO vote_groups
-        (source_id,revision,chamber,vote_id,group_key,group_code,majority,provenance)
-        VALUES ('fixture','v1','assemblee',?,'PO20','ECO','pour','published')`);
+        (source_id,revision,chamber,vote_id,group_key,group_code,majority,provenance,pour,contre,abstention)
+        VALUES ('fixture','v1','assemblee',?,'PO20','ECO','pour','published',?,?,?)`);
       const assemblyPosition = db.prepare(`INSERT INTO vote_positions
         (source_id,revision,chamber,vote_id,member_id,position,group_key,group_code,cause)
         VALUES ('fixture','v1','assemblee',?,'PA10','non_votant','PO20','ECO',?)`);
@@ -44,9 +41,30 @@ describe('member departures from the group majority', () => {
         [21, 'MG'],
       ] as const) {
         const id = `VTANR5L17V${number}`;
-        assemblyGroup.run(id);
+        assemblyGroup.run(id, 3, 0, 0);
         assemblyPosition.run(id, cause);
       }
+      const assemblyVote = db.prepare(`INSERT INTO votes (source_id,revision,chamber,id,date)
+        VALUES ('fixture','v1','assemblee',?,?)`);
+      const recordedPosition = db.prepare(`INSERT INTO vote_positions
+        (source_id,revision,chamber,vote_id,member_id,position,group_key,group_code)
+        VALUES ('fixture','v1','assemblee',?,'PA795318',?,?,'ECO')`);
+      for (const [number, position, pour, contre, abstention, groupKey] of [
+        [29, 'contre', 2, 19, 0, 'PO20'],
+        [28, 'pour', 2, 19, 0, 'PO20'],
+        [27, 'contre', 1, 1, 0, 'PO20'],
+        [26, 'contre', 0, 0, 0, 'PO20'],
+        [25, 'contre', null, 3, 0, 'PO20'],
+        [20, 'pour', 0, 0, 3, 'PO20'],
+        [19, 'contre', 3, 0, 0, null],
+      ] as const) {
+        const id = `VTANR5L17V${number + 100}`;
+        assemblyVote.run(id, `2026-10-${number}`);
+        assemblyGroup.run(id, pour, contre, abstention);
+        recordedPosition.run(id, position, groupKey);
+      }
+      db.exec(`INSERT INTO vote_corrections (source_id,revision,chamber,vote_id,ordinal,detail)
+        VALUES ('fixture','v1','assemblee','VTANR5L17V129',0,'{"acteurRef":"PA720846","position":"contre"}');`);
 
       const senateVote = db.prepare(`INSERT INTO votes (source_id,revision,chamber,id,date)
         VALUES ('fixture','v1','senat',?,?)`);
@@ -102,10 +120,8 @@ describe('member departures from the group majority', () => {
       db.exec(
         "UPDATE vote_groups SET majority='pour', contre=1, non_votant=0, pour=3 WHERE vote_id='scr2015-179';",
       );
-    } finally {
-      db.close();
-    }
-  });
+    }),
+  );
 
   it('keeps a recorded dissenting vote by the sitting president', async () => {
     const result = await runToolContract(searchVotesTool, {
@@ -167,6 +183,72 @@ describe('member departures from the group majority', () => {
       empty,
       'Try the French vote title or broaden the dates. Some roll calls lack a dossier link.',
     );
+  });
+
+  it('preserves the Assemblée published majority and separate corrections', async () => {
+    const search = await runToolContract(searchVotesTool, {
+      member_id: 'PA795318',
+      from_date: '2026-10-29',
+    });
+    checkPage(search, {
+      items: [
+        expect.objectContaining({
+          id: 'VTANR5L17V129',
+          position: 'contre',
+          group_majority: 'pour',
+          majority_provenance: 'published',
+        }),
+      ],
+      total: 1,
+    });
+    checkPage(await runToolContract(getVoteTool, { id: 'VTANR5L17V129' }), {
+      found: true,
+      vote: {
+        groups: [expect.objectContaining({ majority: 'pour', pour: 2, contre: 19, abstention: 0 })],
+        corrections: [expect.objectContaining({ acteurRef: 'PA720846', position: 'contre' })],
+      },
+    });
+  });
+
+  it('filters Assemblée dissent by the counted plurality before counting and paging', async () => {
+    const input = { member_id: 'PA795318', limit: 1 } as const;
+    checkPage(await runToolContract(searchVotesTool, { ...input, against_group: true }), {
+      items: [expect.objectContaining({ id: 'VTANR5L17V128', counted_majority: 'contre' })],
+      total: 2,
+      next_offset: 1,
+    });
+    checkPage(
+      await runToolContract(searchVotesTool, { ...input, against_group: true, offset: 1 }),
+      {
+        items: [expect.objectContaining({ id: 'VTANR5L17V120', counted_majority: 'abstention' })],
+        total: 2,
+        next_offset: null,
+      },
+    );
+    checkPage(
+      await runToolContract(searchVotesTool, { ...input, against_group: true, offset: 2 }),
+      {
+        items: [],
+        total: 2,
+        next_offset: null,
+      },
+    );
+    checkPage(await runToolContract(searchVotesTool, { member_id: input.member_id }), {
+      items: [
+        expect.objectContaining({ id: 'VTANR5L17V129', counted_majority: 'contre' }),
+        expect.objectContaining({ id: 'VTANR5L17V128', counted_majority: 'contre' }),
+        expect.objectContaining({ id: 'VTANR5L17V127', counted_majority: null }),
+        expect.objectContaining({ id: 'VTANR5L17V126', counted_majority: null }),
+        expect.objectContaining({ id: 'VTANR5L17V125', counted_majority: null }),
+        expect.objectContaining({ id: 'VTANR5L17V120', counted_majority: 'abstention' }),
+        expect.objectContaining({ id: 'VTANR5L17V119', counted_majority: null }),
+      ],
+      total: 7,
+    });
+    checkPage(await runToolContract(getVoteTool, { id: 'VTANR5L17V129' }), {
+      found: true,
+      vote: { groups: [expect.objectContaining({ majority: 'pour', counted_majority: 'contre' })] },
+    });
   });
 
   it('applies the Sénat filter before counting and re-slicing pages', async () => {

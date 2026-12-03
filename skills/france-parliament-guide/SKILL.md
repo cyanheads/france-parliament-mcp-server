@@ -4,7 +4,7 @@ description: Trace French parliamentary bills across readings, find amendments t
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -25,7 +25,7 @@ Use this keyless server to trace parliamentary proceedings, amendment filings, a
 
 - Before reporting that no record exists, use `frparl_list_reference` to check coverage and data status for the chamber, record family, and dates. Check refresh warnings and page through the relevant results. Qualify the finding by the source dates and any missing links.
 - Treat an empty dossier-filtered search as a result about linked records. If a roll-call link is missing, search the vote title and dates independently. If an amendment link is missing, search the public text ID without also requiring the dossier. Verify candidates against the official records before attributing them.
-- Follow a Sénat vote's `date_seance` dossier link as a sitting-level association. Confirm the subject against the published roll call before calling it a vote on the bill. A published amendment number without a linked ID is a lead. An Assemblée vote title alone cannot identify an amendment revision.
+- Follow a Sénat vote's `date_seance` dossier link as a sitting-level association. Confirm the subject against the published roll call before calling it a vote on the bill. If the vote names an amendment without linking a filing, search amendments by `number` within the reading’s public text ID. Check the returned filing date, stage and ID before choosing among revisions. An Assemblée vote title alone cannot identify an amendment revision.
 - Separate adoption from promulgation. For a claim that a bill became law, look for the promulgation date and official law or Journal officiel citation in dossier detail.
 
 ## Core chain
@@ -34,6 +34,6 @@ For amendments to an article at a particular reading, find the dossier, locate t
 
 ## Workflows
 
-- **Votes on a bill.** Read the roll calls in dossier detail, follow its vote continuation if present, then continue using the search pages. For an individual roll call, read the group breakdown, corrections, and named positions separately. Corrections do not revise the published tallies.
-- **A member's voting record.** Resolve their chamber identity and check dated mandates when the context is historical. Use the member in `frparl_search_votes` to find recorded positions or departures from the group majority at the vote. The Assemblée majority is published. The Sénat majority is derived from dated memberships, and ties leave it unknown. The dissent filter requires a known majority and excludes non-votes attributed to an office by the source, plus non-votes by the serving President of the Sénat. A president’s recorded vote still counts. An absent Assemblée position does not establish the member's absence.
+- **Votes on a bill.** Request `sections: ["votes"]` in dossier detail, follow its vote continuation if present, then continue using the search pages. For an individual roll call, read the group breakdown, corrections, and named positions separately. Corrections do not revise the published tallies.
+- **A member's voting record.** Resolve their chamber identity and check dated mandates when the context is historical. Use the member in `frparl_search_votes` to find recorded positions or departures from the group majority at the vote. For the Assemblée, compare the member’s position with `counted_majority`. The chamber’s published majority can disagree with its own tally. The Sénat majority is derived from dated memberships, and ties leave it unknown. The dissent filter requires a known majority and excludes non-votes attributed to an office by the source, plus non-votes by the serving President of the Sénat. A president’s recorded vote still counts. An absent Assemblée position does not establish the member's absence.
 - **Recent amendments.** If you already have an Assemblée AMANR UID, try `frparl_get_amendment` directly. It can resolve a recent publication before the mirror search indexes it. Follow the batch continuation and distinguish failed live lookups from completed misses.

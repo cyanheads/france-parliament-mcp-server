@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { openPromise } from 'yauzl';
+import { hasAmendmentSearchIndexes } from '../parliament/schema.js';
 import { mirrorDataDir, readSourceStatus, sourceStatusRows, withSnapshot } from './catalog.js';
 import { buildGeneration, SourceImportError } from './generation.js';
 import { collectPublications, publications } from './publication-feed.js';
@@ -219,6 +220,7 @@ async function stageAndPromote(
       const overlayOnly = Boolean(oldPath) && !changed;
       if (overlayOnly) {
         const hasUpdates = await withSnapshot((db) => {
+          if (!hasAmendmentSearchIndexes(db)) return true;
           const get = db.prepare<{ revision: string; source_id: string }>(
             'SELECT revision,source_id FROM amendments WHERE key = ?',
           );

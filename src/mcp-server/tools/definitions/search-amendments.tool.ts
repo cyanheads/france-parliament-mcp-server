@@ -65,7 +65,7 @@ const output = pageOutput(
 
 export const searchAmendmentsTool = tool('frparl_search_amendments', {
   description:
-    'Find amendments by bill, text, author, division, stage, fate, or French words in the amendment. Use returned IDs with frparl_get_amendment to read the full record.',
+    'Find amendments by published number, bill, text, author, division, stage, fate, or French words in the amendment. Use returned IDs with frparl_get_amendment to read the full record.',
   annotations: readOnly,
   errors: [
     {
@@ -93,11 +93,16 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       'Sénat deposit session start year or consecutive YYYY-YYYY. Pair with text_number.',
     ),
     text_number: optionalText('Sénat text number. Pair with session.'),
+    number: optionalText(
+      'Exact published amendment number, ignoring case and rectification suffixes. Add text_id to narrow repeated numbers.',
+    ),
     dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
     author_id: optionalText(
       `${identifierGuide.member} Find IDs with frparl_search_members. Matches authors and cosigners.`,
     ),
-    group: optionalText('Political group code.'),
+    group: optionalText(
+      'Political group code. Accepts published AMELI codes and matching Sénat roster codes from frparl_list_reference with topic groups.',
+    ),
     article: optionalText('Words in the targeted division, such as article 4.'),
     stage: z
       .enum(['commission', 'séance', 'seance'])
@@ -143,7 +148,9 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
         { ...selectors, ...result.applied },
         limit,
         result,
-        'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.',
+        input.group && input.chamber !== 'assemblee'
+          ? 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates. For Sénat filings, try the published AMELI group code or a matching roster code from frparl_list_reference with topic groups.'
+          : 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.',
       ),
     );
     return output.parse(result);

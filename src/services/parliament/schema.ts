@@ -3,7 +3,12 @@
  * @module services/parliament/schema
  */
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
-import { linkSenatVoteAmendments } from '../senat/read-senat.js';
+import {
+  initializeAmendmentGroupAliases,
+  rebuildAmendmentGroupSpans,
+} from '../senat/amendment-groups.js';
+import { linkSenatVoteAmendments } from '../senat/vote-amendment-links.js';
+import { amendmentNumberKey } from './amendment-number.js';
 import { columns, type SourceBatch, type Table } from './source-contract.js';
 
 const integers = new Set([
@@ -80,6 +85,33 @@ const indexes: Partial<Record<Table, readonly string[]>> = {
   reference_values: ['topic,chamber,code'],
 };
 
+/** Detect a staged search schema without depending on framework metadata. */
+export function hasAmendmentSearchIndexes(db: SqliteHandle): boolean {
+  return Boolean(
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='amendments_by_base_number'",
+      )
+      .get(),
+  );
+}
+
+/** Install search keys on both full and overlay-only staged generations. */
+export function initializeAmendmentSearchIndexes(db: SqliteHandle): void {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS amendments_by_base_number
+      ON amendments((${amendmentNumberKey}),filing_date DESC,id);
+    CREATE INDEX IF NOT EXISTS vote_amendments_by_base_number
+      ON vote_amendments((${amendmentNumberKey}),vote_id);
+  `);
+  initializeAmendmentGroupAliases(db);
+  db.exec(`
+    ANALYZE amendments_by_base_number;
+    ANALYZE amendments_by_group_label_date;
+    ANALYZE vote_amendments_by_base_number;
+  `);
+}
+
 /** Install related tables and access paths beside the framework-owned amendments table. */
 export function initializeSchema(db: SqliteHandle): void {
   for (const [table, key] of Object.entries(logicalKeys)) {
@@ -111,6 +143,7 @@ export function initializeSchema(db: SqliteHandle): void {
     CREATE VIRTUAL TABLE IF NOT EXISTS votes_fts USING fts5(title,content='votes',tokenize='unicode61 remove_diacritics 2');
     CREATE VIRTUAL TABLE IF NOT EXISTS amendment_articles USING fts5(article,content='amendments',tokenize='unicode61 remove_diacritics 2');
   `);
+  initializeAmendmentSearchIndexes(db);
 }
 
 /** Persist a normalized auxiliary batch; the framework owns amendment upserts and their FTS triggers. */
@@ -195,6 +228,7 @@ export function finalizeGeneration(db: SqliteHandle): void {
       INSERT INTO member_bridge SELECT a.id,s.id FROM members a JOIN members s ON s.chamber='senat' AND s.id=a.senate_hint WHERE a.chamber='assemblee';`);
     bridgeDossiers(db);
     linkSenatVoteAmendments(db);
+    rebuildAmendmentGroupSpans(db);
     db.exec(`
       UPDATE members AS m SET
         first_date=(SELECT MIN(start_date) FROM mandates WHERE member_id=m.id),

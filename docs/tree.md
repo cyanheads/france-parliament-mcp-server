@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 07:46:17
+Generated on: 2026-12-03 22:40:31
 
 ```text
 france-parliament-mcp-server/
@@ -172,9 +172,11 @@ france-parliament-mcp-server/
 │   │   │   └── writer-catalog.ts
 │   │   ├── parliament/
 │   │   │   ├── amendment-fates.ts
+│   │   │   ├── amendment-number.ts
 │   │   │   ├── amendment-queries.ts
 │   │   │   ├── archives.ts
 │   │   │   ├── assemblee-amendment-lookup.ts
+│   │   │   ├── dossier-activity.ts
 │   │   │   ├── dossier-queries.ts
 │   │   │   ├── identifiers.ts
 │   │   │   ├── member-queries.ts
@@ -183,18 +185,21 @@ france-parliament-mcp-server/
 │   │   │   ├── schema.ts
 │   │   │   ├── search-child.ts
 │   │   │   ├── search-dispatch.ts
+│   │   │   ├── senate-constituency-code.ts
 │   │   │   ├── source-contract.ts
 │   │   │   ├── source-text.ts
 │   │   │   ├── text.ts
 │   │   │   └── vote-queries.ts
 │   │   └── senat/
+│   │       ├── amendment-groups.ts
 │   │       ├── copy-import.ts
 │   │       ├── dosleg-votes.ts
 │   │       ├── read-ameli.ts
 │   │       ├── read-dosleg.ts
 │   │       ├── read-odsen.ts
 │   │       ├── read-senat.ts
-│   │       └── staging.ts
+│   │       ├── staging.ts
+│   │       └── vote-amendment-links.ts
 │   └── index.ts
 ├── tests/
 │   ├── helpers/
@@ -216,10 +221,12 @@ france-parliament-mcp-server/
 │   │   └── data-dir.test.ts
 │   └── tools/
 │       ├── amendment-pagination.test.ts
+│       ├── amendment-selectors.test.ts
 │       ├── dossier-filters.test.ts
 │       ├── group-selectors.test.ts
 │       ├── http-search.test.ts
 │       ├── live-amendment.test.ts
+│       ├── member-constituencies.test.ts
 │       ├── member-dissent.test.ts
 │       ├── parliament.test.ts
 │       └── search-child-failure.test.ts

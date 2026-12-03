@@ -8,8 +8,9 @@ import { organCode } from '../assemblee/normalize-assemblee-member.js';
 import { readSourceStatus, type SourceStatus, withSnapshot } from '../mirror/catalog.js';
 import { publicationBase, sources } from '../mirror/source-files.js';
 import { recoverFallenFate } from './amendment-fates.js';
+import { dossierActivity, dossierCoverage } from './dossier-activity.js';
 import { identifierGuide } from './identifiers.js';
-import { type Data, record, records } from './queries.js';
+import { type Coverage, type Data, record, records } from './queries.js';
 
 export const topics = [
   'identifiers',
@@ -83,9 +84,10 @@ function configuredSources(status: SourceStatus[]) {
   });
 }
 
-function snapshotItems(db: SqliteHandle, topic: Exclude<Topic, 'identifiers' | 'data_status'>) {
-  if (topic === 'coverage')
-    return records(db, 'SELECT * FROM coverage ORDER BY chamber,family,stage');
+function snapshotItems(
+  db: SqliteHandle,
+  topic: Exclude<Topic, 'identifiers' | 'data_status' | 'coverage'>,
+) {
   if (topic === 'groups') {
     const assemblee = db
       .prepare<{ id: string; label: string | null; detail: string | null }>(
@@ -154,8 +156,15 @@ export async function listReference(topic: Topic) {
     };
   }
 
-  const result = await withSnapshot((db, _generation, sourceStatus) => ({
-    items: snapshotItems(db, topic),
+  const result = await withSnapshot((db, _generation, sourceStatus, publishedAt) => ({
+    items:
+      topic === 'coverage'
+        ? dossierCoverage(
+            db,
+            dossierActivity(db, publishedAt()),
+            db.prepare<Coverage>('SELECT * FROM coverage ORDER BY chamber,family,stage').all(),
+          ).map((row) => ({ ...row }))
+        : snapshotItems(db, topic),
     sources: attribute(sourceStatus()),
   }));
   const observed = result?.items ?? [];

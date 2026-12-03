@@ -96,7 +96,12 @@ export function sourceStatusRows(db: SqliteHandle): SourceStatus[] {
 
 /** Pin one published SQLite file for a synchronous read, including all joins and counts. */
 export async function withSnapshot<T>(
-  read: (db: SqliteHandle, generation: string, sourceStatus: () => SourceStatus[]) => T,
+  read: (
+    db: SqliteHandle,
+    generation: string,
+    sourceStatus: () => SourceStatus[],
+    publishedAt: () => string,
+  ) => T,
   dataDir = mirrorDataDir(),
 ): Promise<T | null> {
   const open = await sqliteOpener();
@@ -106,7 +111,19 @@ export async function withSnapshot<T>(
       if (!generation) return null;
       const snapshot = open(join(dataDir, 'generations', `${generation}.sqlite`), true);
       try {
-        return read(snapshot, generation, () => sourceStatusRows(catalog));
+        return read(
+          snapshot,
+          generation,
+          () => sourceStatusRows(catalog),
+          () => {
+            const publication = catalog
+              .prepare<{ published_at: string }>('SELECT published_at FROM generations WHERE id=?')
+              .get(generation);
+            if (!publication)
+              throw new Error('Active mirror generation has no publication record.');
+            return publication.published_at;
+          },
+        );
       } finally {
         snapshot.close();
       }

@@ -36,8 +36,22 @@ const output = pageOutput(
       origin: z.string().nullable().describe('Published origin of the procedure.'),
       procedure: z.string().nullable().describe('Procedure value used by the search filter.'),
       state: z.string().nullable().describe(`${stateDescription} Null when unknown.`),
-      last_stage: z.string().nullable().describe('Stage of the most recent known act.'),
-      last_date: z.string().nullable().describe('Date of the most recent known act.'),
+      last_stage: z
+        .string()
+        .nullable()
+        .describe('Stage of the latest act on or before snapshot publication.'),
+      last_date: z
+        .string()
+        .nullable()
+        .describe('Date of the latest act on or before snapshot publication, in Paris time.'),
+      next_stage: z
+        .string()
+        .nullable()
+        .describe('Stage of the earliest future act, when published.'),
+      next_date: z
+        .string()
+        .nullable()
+        .describe('Earliest act date after snapshot publication, when published.'),
       promulgation_date: z.string().nullable().describe('Promulgation date when recorded.'),
       jo_number: z.string().nullable().describe('Journal officiel number when recorded.'),
       link_source: z

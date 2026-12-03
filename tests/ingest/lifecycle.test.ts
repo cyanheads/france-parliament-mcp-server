@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readSourceStatus, withSnapshot } from '../../src/services/mirror/catalog.js';
+import { readSourceStatus, sqliteOpener, withSnapshot } from '../../src/services/mirror/catalog.js';
 import { runMirrorCommand } from '../../src/services/mirror/lifecycle.js';
 import { sources } from '../../src/services/mirror/source-files.js';
 import { openWriterCatalog, WriterBusy } from '../../src/services/mirror/writer-catalog.js';
@@ -207,11 +207,32 @@ it('publishes cross-chamber joins and preserves the last good generation between
   expect((await readSourceStatus(dir)).generation).toBe(initial.generation);
   expect(requests.filter((url) => url.includes('Amendements.json.zip'))).toHaveLength(1);
 
+  const legacyPath = join(dir, 'generations', `${initial.generation}.sqlite`);
+  const legacy = (await sqliteOpener())(legacyPath, false);
+  try {
+    legacy.exec('DROP INDEX amendments_by_base_number; UPDATE schema_version SET version=1;');
+  } finally {
+    legacy.close();
+  }
+  await runMirrorCommand('mirror:refresh', signal, dir);
+  const upgraded = await readSourceStatus(dir);
+  expect(upgraded.generation).not.toBe(initial.generation);
+  const numberIndex = "SELECT name FROM sqlite_master WHERE name='amendments_by_base_number'";
+  expect(await withSnapshot((db) => db.prepare(numberIndex).get(), dir)).toMatchObject({
+    name: 'amendments_by_base_number',
+  });
+  const old = (await sqliteOpener())(legacyPath, true);
+  try {
+    expect(old.prepare(numberIndex).get()).toBeUndefined();
+  } finally {
+    old.close();
+  }
+
   exports['an-amendements'] = Buffer.from('fixture with matching MD5 but invalid ZIP');
   amendmentBuild = '2026-10-04 10:00:00';
   await runMirrorCommand('mirror:refresh', signal, dir);
   const failed = await readSourceStatus(dir);
-  expect(failed.generation).toBe(initial.generation);
+  expect(failed.generation).toBe(upgraded.generation);
   expect(source(failed, 'an-amendements')).toMatchObject({
     revision: source(initial, 'an-amendements')?.revision,
     last_error: 'Source could not be imported and validated',
@@ -229,7 +250,7 @@ it('publishes cross-chamber joins and preserves the last good generation between
   await runMirrorCommand('mirror:top-up', signal, dir);
   expect(details).toEqual(['2026-10-05T08:00:00.000Z']);
   const toppedUp = await readSourceStatus(dir);
-  expect(toppedUp.generation).not.toBe(initial.generation);
+  expect(toppedUp.generation).not.toBe(upgraded.generation);
   expect(
     await withSnapshot(
       (db) =>

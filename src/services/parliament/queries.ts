@@ -6,6 +6,11 @@ import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { withSnapshot } from '../mirror/catalog.js';
+import {
+  type DossierActivityProjection,
+  dossierActivity,
+  dossierCoverage,
+} from './dossier-activity.js';
 import { invalid } from './identifiers.js';
 import type { Chamber, SourceId } from './source-contract.js';
 import { tokens } from './text.js';
@@ -77,16 +82,18 @@ export function page(
   order: string,
   offset: number,
   limit: number,
+  fromArgs: readonly SqlValue[] = [],
 ) {
   const selection = from + filters.sql;
+  const args = [...fromArgs, ...filters.args];
   const total = db
     .prepare<{ total: number }>(`SELECT count(*) total FROM ${selection}`)
-    .get(...filters.args)?.total;
+    .get(...args)?.total;
   if (total === undefined) throw new Error('Missing SQLite count result.');
   const items = records(
     db,
     `SELECT ${columns} FROM ${selection} ORDER BY ${order} LIMIT ? OFFSET ?`,
-    ...filters.args,
+    ...args,
     limit,
     offset,
   );
@@ -142,12 +149,12 @@ export interface Provenance {
 export async function readFamily<T>(
   family: Family,
   chamber: Chamber | undefined,
-  read: (db: SqliteHandle) => T,
+  read: (db: SqliteHandle, publishedAt: () => string, coverage: Coverage[]) => T,
 ): Promise<T & Provenance> {
   const ids = sourceFamilies[family].filter(
     (id) => !chamber || (chamber === 'assemblee' ? id.startsWith('an-') : id.startsWith('sn-')),
   );
-  const result = await withSnapshot((db, _generation, sourceStatus) => {
+  const result = await withSnapshot((db, _generation, sourceStatus, publishedAt) => {
     const sources = db
       .prepare<Credit>(
         `SELECT producer,dataset_url,coalesce(last_modified,published_at) last_updated FROM source_status WHERE source_id IN (${whereIn(ids)}) AND revision IS NOT NULL ORDER BY source_id`,
@@ -166,7 +173,7 @@ export async function readFamily<T>(
         (source) =>
           `${source.source_id}: ${source.last_error}. Serving the last verified snapshot.`,
       );
-    return { ...read(db), sources, coverage, refresh_warnings };
+    return { sources, coverage, refresh_warnings, ...read(db, publishedAt, coverage) };
   });
   if (result === null)
     throw serviceUnavailable('Initialize the parliamentary mirror before reading records.', {
@@ -176,6 +183,16 @@ export async function readFamily<T>(
       },
     });
   return result;
+}
+
+/** Read dossier data and observed coverage using a shared cutoff and correction set. */
+export function readDossierFamily<T>(
+  read: (db: SqliteHandle, activity: DossierActivityProjection) => T,
+) {
+  return readFamily('dossiers', undefined, (db, publishedAt, coverage) => {
+    const activity = dossierActivity(db, publishedAt());
+    return { ...read(db, activity), coverage: dossierCoverage(db, activity, coverage) };
+  });
 }
 
 /** Codes match exactly; labels accept every complete folded token in any order. */

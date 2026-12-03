@@ -2,6 +2,7 @@
  * @fileoverview Stage AMELI and resolve amendment texts, authors, fates, and signers.
  * @module services/senat/read-ameli
  */
+import { senatRevisionSuffixes } from '../parliament/amendment-number.js';
 import type { SourceBatch, SourceInput } from '../parliament/source-contract.js';
 import { plainSearchText } from '../parliament/text.js';
 import { importCopy } from './copy-import.js';
@@ -36,24 +37,6 @@ const trimmedNumber = "nullif(trim(a.num), '')";
 const number = "coalesce(nullif(trim(a.num), ''), a.numabs)";
 const textId = "'ameli:' || t.id";
 const amendmentId = "'senat:amd:' || a.id";
-const revisionSuffixes = [
-  '',
-  ' rectifié',
-  ' rectifié bis',
-  ' rectifié ter',
-  ' rectifié quater',
-  ' rectifié quinquies',
-  ' rectifié sexies',
-  ' rectifié septies',
-  ' rectifié octies',
-  ' rectifié nonies',
-  ' rectifié decies',
-  ' rectifié undecies',
-  ' rectifié duodecies',
-  ' rectifié terdecies',
-  ' rectifié quaterdecies',
-  ' rectifié quindecies',
-];
 
 /** Import the complete AMELI snapshot, preserving the filing identifier and revision. */
 export async function* readAmeli(
@@ -183,7 +166,7 @@ export async function* readAmeli(
 
 function* amendments(input: SourceInput): Generator<SourceBatch> {
   const displayNumber = `CASE WHEN a.rev = '0' THEN ${number}
-    ELSE ${number} || CASE a.rev ${revisionSuffixes
+    ELSE ${number} || CASE a.rev ${senatRevisionSuffixes
       .slice(1)
       .map((suffix, index) => `WHEN '${index + 1}' THEN '${suffix}'`)
       .join(' ')} ELSE ' rectifié (' || a.rev || ')' END END`;

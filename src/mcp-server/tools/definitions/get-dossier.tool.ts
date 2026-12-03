@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { getDossier } from '../../../services/parliament/dossier-queries.js';
+import { dossierSections, getDossier } from '../../../services/parliament/dossier-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
 export const getDossierTool = tool('frparl_get_dossier', {
@@ -34,6 +34,12 @@ export const getDossierTool = tool('frparl_get_dossier', {
       .describe(
         'Assemblée DLR UID, Sénat signet, or official dossier URL. Find IDs with frparl_search_dossiers.',
       ),
+    sections: z
+      .array(z.enum(dossierSections))
+      .optional()
+      .describe(
+        'Dossier sections to return. Omit for all sections or pass an empty list for only the resolved ID and link source.',
+      ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the identifier resolved.'),
@@ -48,7 +54,7 @@ export const getDossierTool = tool('frparl_get_dossier', {
           .array(jsonRecord)
           .optional()
           .describe(
-            'Chamber records with status, promulgation and official links where available.',
+            'Chamber records with status, promulgation, official links and act dates relative to snapshot publication.',
           ),
         timeline: z
           .array(jsonRecord)
@@ -79,12 +85,12 @@ export const getDossierTool = tool('frparl_get_dossier', {
           .describe('Continuation call, or null when all linked votes fit.'),
       })
       .nullable()
-      .describe('Full dossier detail, or null for a well-formed unknown ID.'),
+      .describe('Requested dossier detail, or null for a well-formed unknown ID.'),
     ...provenance,
   }),
   enrichment: { notice: z.string().nullable().describe('Recovery guidance for an unknown ID.') },
-  async handler({ id }, ctx) {
-    const result = await getDossier(id);
+  async handler({ id, sections }, ctx) {
+    const result = await getDossier(id, sections);
     ctx.enrich({
       notice: result.found ? null : 'Use frparl_search_dossiers to find a matching ID.',
     });

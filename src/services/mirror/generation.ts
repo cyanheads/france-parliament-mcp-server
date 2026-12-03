@@ -14,6 +14,7 @@ import { assembleeAmendmentLookup } from '../parliament/assemblee-amendment-look
 import {
   amendmentColumns,
   finalizeGeneration,
+  initializeAmendmentSearchIndexes,
   initializeSchema,
   insertBatch,
 } from '../parliament/schema.js';
@@ -161,7 +162,7 @@ export async function buildGeneration(options: {
       primaryKey: 'key',
       columns: amendmentColumns,
       fts: ['search_text'],
-      version: 1,
+      version: 2,
       migrations: [
         {
           version: 1,
@@ -170,6 +171,7 @@ export async function buildGeneration(options: {
             db.exec(statusTable);
           },
         },
+        { version: 2, up: initializeAmendmentSearchIndexes },
       ],
     }),
     syncLeaseTtlMs: 30 * 60 * 1000,

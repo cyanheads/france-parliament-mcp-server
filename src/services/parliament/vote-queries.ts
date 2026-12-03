@@ -4,6 +4,8 @@
  */
 
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import { voteAmendments } from '../senat/vote-amendment-links.js';
+import { amendmentNumberKey, baseAmendmentNumber } from './amendment-number.js';
 import { dossierId, invalid, linkedIds, memberId, voteId } from './identifiers.js';
 import { type Data, Filters, labelMatches, page, readFamily, records, whereIn } from './queries.js';
 import type { Chamber } from './source-contract.js';
@@ -24,6 +26,13 @@ interface VoteSearch {
   type?: string | undefined;
 }
 const groupJoin = `LEFT JOIN vote_groups g ON g.vote_id=p.vote_id AND g.group_key=CASE WHEN p.chamber='senat' THEN p.group_code ELSE p.group_key END`;
+
+// Scalar max returns NULL for incomplete tallies. Strict comparison excludes ties and zero totals.
+const countedMajority = `CASE
+  WHEN g.pour>max(0,g.contre,g.abstention) THEN 'pour'
+  WHEN g.contre>max(0,g.pour,g.abstention) THEN 'contre'
+  WHEN g.abstention>max(0,g.pour,g.contre) THEN 'abstention'
+END`;
 
 /**
  * Matricules and inclusive terms overlapping DOSLEG roll-call coverage. Close the open term
@@ -61,6 +70,9 @@ export function searchVotes(input: VoteSearch) {
       chamber: effectiveChamber,
       member_id: input.member_id ? memberId(input.member_id) : undefined,
       dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
+      amendment_number: input.amendment_number
+        ? baseAmendmentNumber(input.amendment_number)
+        : undefined,
     };
     const f = new Filters();
     f.fts('votes', input.query, 'v.rowid');
@@ -72,10 +84,10 @@ export function searchVotes(input: VoteSearch) {
       const ids = linkedIds(db, 'dossier', applied.dossier_id);
       f.add(`v.dossier_id IN (${whereIn(ids)})`, ...ids);
     }
-    if (input.amendment_number)
+    if (applied.amendment_number)
       f.add(
-        "v.chamber='senat' AND EXISTS(SELECT 1 FROM vote_amendments a WHERE a.vote_id=v.id AND a.number=? COLLATE NOCASE)",
-        input.amendment_number,
+        `v.chamber='senat' AND v.id IN (SELECT vote_id FROM vote_amendments WHERE (${amendmentNumberKey})=?)`,
+        applied.amendment_number,
       );
     let from = 'votes v';
     let fields =
@@ -87,7 +99,8 @@ export function searchVotes(input: VoteSearch) {
       f.eq('p.position', input.position);
       if (input.against_group)
         f.add(
-          `g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority
+          `p.group_code IS NOT NULL
+          AND p.position<>CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} ELSE g.majority END
           AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
             WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
             WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
@@ -95,10 +108,16 @@ export function searchVotes(input: VoteSearch) {
           END,0))`,
           ...senatePresidentialTerms.flat(),
         );
-      fields +=
-        ',p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance';
+      fields += `,p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance,
+        CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} END counted_majority`;
     }
-    return { ...page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit), applied };
+    const result = page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit);
+    if (applied.member_id) {
+      for (const item of result.items) {
+        if (item.chamber === 'senat') delete item.counted_majority;
+      }
+    }
+    return { ...result, applied };
   });
 }
 
@@ -156,17 +175,17 @@ export function getVote(
     );
     const result: Data = {
       ...vote,
-      groups: records(db, 'SELECT * FROM vote_groups WHERE vote_id=? ORDER BY group_key', id),
+      groups: records(
+        db,
+        `SELECT g.*${chamber === 'assemblee' ? `,${countedMajority} counted_majority` : ''} FROM vote_groups g WHERE g.vote_id=? ORDER BY g.group_key`,
+        id,
+      ),
       corrections: records(
         db,
         'SELECT * FROM vote_corrections WHERE vote_id=? ORDER BY ordinal',
         id,
       ),
-      amendments: records(
-        db,
-        'SELECT number,amendment_id FROM vote_amendments WHERE vote_id=? ORDER BY number',
-        id,
-      ),
+      amendments: voteAmendments(db, id),
       positions: positions.items,
       positions_total: positions.total,
       next_offset: positions.next_offset,
