@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:59:00
+Generated on: 2026-12-03 07:46:17
 
 ```text
 france-parliament-mcp-server/
@@ -171,6 +171,7 @@ france-parliament-mcp-server/
 │   │   │   ├── source-files.ts
 │   │   │   └── writer-catalog.ts
 │   │   ├── parliament/
+│   │   │   ├── amendment-fates.ts
 │   │   │   ├── amendment-queries.ts
 │   │   │   ├── archives.ts
 │   │   │   ├── assemblee-amendment-lookup.ts

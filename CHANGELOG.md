@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-02
+
+Reuse Assemblée links, find fallen amendments, and filter Sénat dissent by presidency dates.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-12-02 · ⚠️ Breaking
 
 Follow French parliamentary records across both chambers with a built-in guide and expanded dossier filters.
