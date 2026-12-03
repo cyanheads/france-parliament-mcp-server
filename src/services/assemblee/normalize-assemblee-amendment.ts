@@ -2,6 +2,7 @@
  * @fileoverview Normalize the same amendment record from the bulk ZIP, publication feed or detail endpoint.
  * @module services/assemblee/normalize-assemblee-amendment
  */
+import { fallenAmendmentLabel } from '../parliament/amendment-fates.js';
 import {
   batch,
   type SourceBatch,
@@ -36,6 +37,7 @@ const fates = new Map([
   ['non soutenu', 'not_moved'],
   ['irrecevable', 'inadmissible'],
 ]);
+const fallenFateKey = fallenAmendmentLabel.toLowerCase();
 
 function amendmentText(value: unknown): { content: string | null; search: string | null } {
   const published = body(value);
@@ -96,13 +98,17 @@ export function normalizeAssembleeAmendment(
   const mainTreatment = object(state.etat);
   const treatmentCode = string(mainTreatment.code);
   const rawFate = string(lifecycle.sort) ?? treatment ?? string(mainTreatment.libelle);
+  const fateKey = rawFate?.toLowerCase() ?? '';
+  // Preserve withdrawal and inadmissibility when treatment data conflicts with Tombé.
   const fate =
-    fates.get(rawFate?.toLowerCase() ?? '') ??
+    fates.get(fateKey) ??
     (treatmentCode === 'RT'
       ? 'withdrawn'
       : treatmentCode?.startsWith('IR') || /\birrecevable\b/iu.test(cartouche ?? '')
         ? 'inadmissible'
-        : null);
+        : fateKey === fallenFateKey
+          ? 'fell'
+          : null);
   const [, archiveDossier, archiveText] = lookup.archivePath?.split('/') ?? [];
   const textId = uid(amendment.texteLegislatifRef) ?? archiveText?.toUpperCase() ?? null;
   const dossierId = archiveDossier

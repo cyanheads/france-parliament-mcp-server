@@ -6,9 +6,10 @@ import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 
 export const identifierGuide = {
-  member: 'Assemblée PA ID, six-character Sénat matricule, or official senator profile URL.',
+  member:
+    'Assemblée PA ID, six-character Sénat matricule, or official profile URL (Assemblée /dyn/deputes/PA<digits>, Sénat /senateur/<slug><matricule>.html).',
   dossier: 'Assemblée DLR UID, Sénat dossier signet, or official dossier URL from either chamber.',
-  vote: 'Assemblée VTANR UID, scrYYYY-N, or the official Sénat scrutin-public page URL.',
+  vote: 'Assemblée VTANR UID, scrYYYY-N, or official roll-call URL (Assemblée /dyn/<legislature>/scrutins/<number>, Sénat /scrutin-public/YYYY/scrYYYY-N.html).',
   amendment:
     'Assemblée AMANR UID or senat:amd:<numeric amendment ID>. Filed amendment numbers alone repeat.',
   text: 'Assemblée document UID or senat:YYYY:<text number>, with YYYY the start of the deposit session.',
@@ -50,11 +51,11 @@ const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
 export function memberId(value: string): string {
   const url = officialUrl(value, 'member_id');
   if (url) {
-    const match =
-      /^\/senateur(?:-3eme-republique)?\/[^/]*?((?:\d{5}[a-z0-9]|\d{4}[a-z]\d))\.html$/i.exec(
-        url.pathname,
-      );
-    if (url.hostname.endsWith('senat.fr') && match?.[1]) return match[1].toUpperCase();
+    const path = url.hostname.endsWith('senat.fr')
+      ? /^\/senateur(?:-3eme-republique)?\/[^/]*?((?:\d{5}[a-z0-9]|\d{4}[a-z]\d))\.html$/i
+      : /^\/dyn\/deputes\/(PA\d+)\/?$/i;
+    const match = path.exec(url.pathname);
+    if (match?.[1]) return match[1].toUpperCase();
   } else if (/^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value)))
     return value.toUpperCase();
   return invalidIdentifier('member_id', identifierGuide.member);
@@ -75,10 +76,13 @@ export function voteId(value: string): string {
   if (/^VTANR5L\d+V\d+$/i.test(value)) return value.toUpperCase();
   if (/^scr\d{4}-\d+$/i.test(value)) return value.toLowerCase();
   const url = officialUrl(value, 'vote_id');
-  const match =
-    url?.hostname.endsWith('senat.fr') &&
-    /^\/scrutin-public\/(\d{4})\/(scr(\d{4})-\d+)\.html$/i.exec(url.pathname);
-  if (match && match[1] === match[3] && match[2]) return match[2].toLowerCase();
+  if (url?.hostname.endsWith('senat.fr')) {
+    const match = /^\/scrutin-public\/(\d{4})\/(scr(\d{4})-\d+)\.html$/i.exec(url.pathname);
+    if (match && match[1] === match[3] && match[2]) return match[2].toLowerCase();
+  } else if (url) {
+    const match = /^\/dyn\/(\d+)\/scrutins\/(\d+)\/?$/i.exec(url.pathname);
+    if (match) return `VTANR5L${match[1]}V${match[2]}`;
+  }
   return invalidIdentifier('vote_id', identifierGuide.vote);
 }
 

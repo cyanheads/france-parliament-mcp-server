@@ -4,6 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { identifierGuide } from '../../../services/parliament/identifiers.js';
 import {
   dispatchSearch,
   searchUnavailableError,
@@ -104,7 +105,7 @@ export const searchVotesTool = tool('frparl_search_votes', {
     query,
     chamber,
     dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
-    member_id: optionalText('Official Sénat profile URL or ID from frparl_search_members.'),
+    member_id: optionalText(`${identifierGuide.member} Find IDs with frparl_search_members.`),
     position: z
       .enum(['pour', 'contre', 'abstention', 'non_votant'])
       .optional()
@@ -113,7 +114,7 @@ export const searchVotesTool = tool('frparl_search_votes', {
       .boolean()
       .optional()
       .describe(
-        'Keep recorded positions differing from a known group majority, excluding non-votes marked with an institutional cause or status. Requires member_id.',
+        'Keep recorded positions differing from a known group majority, excluding non-votes marked with an institutional cause or status and non-votes by the serving President of the Sénat. Requires member_id.',
       ),
     outcome: z.enum(['adopted', 'rejected']).optional().describe('Announced result.'),
     type: z.enum(['ordinaire', 'solennel', 'censure']).optional().describe('Assemblée vote type.'),

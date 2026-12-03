@@ -9,6 +9,7 @@ import {
 } from '../assemblee/normalize-assemblee-amendment.js';
 import { readLiveAmendment } from '../mirror/publication-feed.js';
 import { SourceHttpError } from '../mirror/source-files.js';
+import { fallenAmendmentLabel, recoverFallenFate } from './amendment-fates.js';
 import { assembleeAmendmentLookup } from './assemblee-amendment-lookup.js';
 import {
   amendmentId,
@@ -76,7 +77,9 @@ export function searchAmendments(input: AmendmentSearch) {
     f.eq('a.chamber', input.chamber);
     f.eq('a.public_text_id', textId);
     f.eq('a.stage', input.stage);
-    f.eq('a.fate', input.fate);
+    if (input.fate === 'fell')
+      f.add("(a.fate='fell' OR (a.fate IS NULL AND a.raw_fate=?))", fallenAmendmentLabel);
+    else f.eq('a.fate', input.fate);
     f.dates('a.filing_date', input.from_date, input.to_date);
     if (input.group) f.add('a.group_code=? COLLATE NOCASE', input.group);
     if (input.article) {
@@ -111,7 +114,7 @@ export function searchAmendments(input: AmendmentSearch) {
           db,
           `SELECT ${fields} FROM amendments WHERE rowid IN (${whereIn(ids)}) ORDER BY ${order}`,
           ...ids,
-        )
+        ).map((item) => recoverFallenFate(item, item.raw_fate))
       : [];
     return { items, total: keys.total, next_offset: keys.next_offset, applied };
   });
@@ -121,7 +124,7 @@ function lookup(db: SqliteHandle, id: string): Data | null {
   const amendment = records(db, 'SELECT * FROM amendments WHERE id=?', id)[0];
   if (!amendment) return null;
   return {
-    ...amendment,
+    ...recoverFallenFate(amendment, amendment.raw_fate),
     signers: records(
       db,
       'SELECT * FROM amendment_signers WHERE amendment_id=? ORDER BY ordinal',

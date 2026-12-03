@@ -48,6 +48,51 @@ describe('live amendment detail', () => {
     vi.useRealTimers();
   });
 
+  it('recognizes the published Tombé outcome from standalone Assemblée JSON', async () => {
+    const id = 'AMANR5L17PO59048B2247P0D1N000549';
+    const http = createFetchMock([
+      {
+        match: url(id),
+        respond: () => Response.json({ uid: id, cycleDeVie: { sort: 'Tombé' } }),
+      },
+    ]);
+    http.install();
+    try {
+      await expectDetail([id], {
+        items: [expect.objectContaining({ id, fate: 'fell', raw_fate: 'Tombé' })],
+        not_found: [],
+        failures: [],
+      });
+      expect(http.calls.map(({ request }) => request.url)).toEqual([url(id)]);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('retains an existing Assemblée treatment classification when the published sort is Tombé', async () => {
+    const http = createFetchMock([
+      {
+        match: url(liveId),
+        respond: () =>
+          Response.json({
+            uid: liveId,
+            cycleDeVie: {
+              sort: 'Tombé',
+              etatDesTraitements: { etat: { code: 'IR', libelle: 'Irrecevable' } },
+            },
+          }),
+      },
+    ]);
+    http.install();
+    try {
+      await expectDetail([liveId], {
+        items: [expect.objectContaining({ id: liveId, fate: 'inadmissible', raw_fate: 'Tombé' })],
+      });
+    } finally {
+      http.restore();
+    }
+  });
+
   it('resolves all rows, joins and credits from the generation promoted during the fetch', async () => {
     const open = await sqliteOpener();
     const dir = mirrorDataDir();

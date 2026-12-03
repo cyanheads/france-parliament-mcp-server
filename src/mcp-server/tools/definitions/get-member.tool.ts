@@ -4,6 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { identifierGuide } from '../../../services/parliament/identifiers.js';
 import { getMember } from '../../../services/parliament/member-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
@@ -31,9 +32,7 @@ export const getMemberTool = tool('frparl_get_member', {
       .string()
       .trim()
       .min(1)
-      .describe(
-        'Assemblée PA ID, Sénat matricule or official Sénat profile URL. Find IDs with frparl_search_members.',
-      ),
+      .describe(`${identifierGuide.member} Find IDs with frparl_search_members.`),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the identifier resolved.'),

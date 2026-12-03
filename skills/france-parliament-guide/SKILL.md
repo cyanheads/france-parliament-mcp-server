@@ -4,7 +4,7 @@ description: Trace French parliamentary bills across readings, find amendments t
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -15,10 +15,10 @@ Use this keyless server to trace parliamentary proceedings, amendment filings, a
 
 | Start with | Carry forward |
 | --- | --- |
-| A person's name in `frparl_search_members` | The matched row's `id` (Assemblée PA ID or Sénat matricule). Use `other_id` as evidence of a cross-chamber identity only when supplied. |
+| A person's name in `frparl_search_members` | The matched row's `id` (Assemblée PA ID or Sénat matricule) or the official member profile URL from either chamber. Use `other_id` as evidence of a cross-chamber identity only when supplied. |
 | A bill title in `frparl_search_dossiers` or an official dossier URL | The search row's `id` or the official URL for `frparl_get_dossier`. Either chamber's dossier ID can drive follow-up searches when the records are explicitly linked. |
 | A reading in `frparl_get_dossier` | Match the act's chamber and event ID in `event_texts`, then match that entry's chamber and text ID in `texts`. Use `public_id` for amendment search when it is present. A Sénat public ID includes its deposit session and text number. If the reading has no public ID, check the linked official documents for the text identifier. |
-| A roll call in dossier detail, amendment detail, or `frparl_search_votes` | The roll call's `id` for `frparl_get_vote`. |
+| A roll call in dossier detail, amendment detail, or `frparl_search_votes` | The roll call's `id` or its official roll-call URL for `frparl_get_vote`. |
 | An amendment in `frparl_search_amendments` or a linked amendment in `frparl_get_vote` | The search row's `id` or the vote's populated `amendments[].amendment_id` for `frparl_get_amendment`. Sénat display numbers can recur across texts, and revisions can share an official URL. |
 
 ## Gates
@@ -35,5 +35,5 @@ For amendments to an article at a particular reading, find the dossier, locate t
 ## Workflows
 
 - **Votes on a bill.** Read the roll calls in dossier detail, follow its vote continuation if present, then continue using the search pages. For an individual roll call, read the group breakdown, corrections, and named positions separately. Corrections do not revise the published tallies.
-- **A member's voting record.** Resolve their chamber identity and check dated mandates when the context is historical. Use the member in `frparl_search_votes` to find recorded positions or departures from the group majority at the vote. The Assemblée majority is published. The Sénat majority is derived from dated memberships, and ties leave it unknown. The dissent filter requires a known majority and excludes institutional non-votes. An absent Assemblée position does not establish the member's absence.
+- **A member's voting record.** Resolve their chamber identity and check dated mandates when the context is historical. Use the member in `frparl_search_votes` to find recorded positions or departures from the group majority at the vote. The Assemblée majority is published. The Sénat majority is derived from dated memberships, and ties leave it unknown. The dissent filter requires a known majority and excludes non-votes attributed to an office by the source, plus non-votes by the serving President of the Sénat. A president’s recorded vote still counts. An absent Assemblée position does not establish the member's absence.
 - **Recent amendments.** If you already have an Assemblée AMANR UID, try `frparl_get_amendment` directly. It can resolve a recent publication before the mirror search indexes it. Follow the batch continuation and distinguish failed live lookups from completed misses.

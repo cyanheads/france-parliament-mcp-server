@@ -207,6 +207,7 @@ function* amendments(input: SourceInput): Generator<SourceBatch> {
         WHEN a.sorid IN ('J', 'K', '3') THEN 'rejected'
         WHEN a.sorid IN ('R', '4') THEN 'withdrawn'
         WHEN a.sorid = 'N' THEN 'not_moved'
+        WHEN a.sorid = 'S' THEN 'fell'
       END AS fate,
       coalesce(f.lib, i.libirr, a.sorid) AS raw_fate,
       CASE WHEN dep.ann IS NOT NULL AND t.numabs IS NOT NULL AND t.txttyp IN ('S', 'C')

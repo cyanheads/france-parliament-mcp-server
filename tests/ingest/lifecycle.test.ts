@@ -176,7 +176,19 @@ it('publishes cross-chamber joins and preserves the last good generation between
     ).toEqual({ related_id: 'senat:amd:71' });
     expect(
       db.prepare("SELECT count(*) AS count FROM amendments WHERE chamber='senat'").get(),
-    ).toEqual({ count: 129 });
+    ).toEqual({ count: 133 });
+    expect(
+      db
+        .prepare(
+          "SELECT fate,raw_fate FROM amendments WHERE id LIKE 'senat:amd:111035%' ORDER BY id",
+        )
+        .all(),
+    ).toEqual([
+      { fate: 'fell', raw_fate: 'Tombé' },
+      { fate: 'inadmissible', raw_fate: 'Tombé' },
+      { fate: null, raw_fate: 'Satisfait ou sans objet' },
+      { fate: null, raw_fate: '' },
+    ]);
     expect(db.prepare("SELECT id FROM amendments WHERE id='senat:amd:1126'").get()).toEqual({
       id: 'senat:amd:1126',
     });

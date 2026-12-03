@@ -214,6 +214,62 @@ describe('published mirror', () => {
     );
   });
 
+  it('rejects member and roll-call URLs from the wrong host or path', async () => {
+    for (const id of [
+      'https://assemblee-nationale.fr.example.org/dyn/deputes/PA10',
+      'https://www.senat.fr/dyn/deputes/PA10',
+      'https://www.assemblee-nationale.fr/dyn/deputes/PA10/bio',
+    ]) {
+      readError(
+        await runToolContract(getMemberTool, { id }),
+        JsonRpcErrorCode.ValidationError,
+        'topic identifiers',
+        'invalid_selector',
+      );
+    }
+    for (const id of [
+      'https://www.senat.fr/dyn/17/scrutins/25',
+      'https://www.assemblee-nationale.fr/dyn/17/scrutins/tous',
+    ]) {
+      readError(
+        await runToolContract(getVoteTool, { id }),
+        JsonRpcErrorCode.ValidationError,
+        'topic identifiers',
+        'invalid_selector',
+      );
+    }
+  });
+
+  it('resolves official Assemblée URLs in member, roll-call and cosigner lookups', async () => {
+    const profile = 'https://www.assemblee-nationale.fr/dyn/deputes/PA10';
+    const rollCall = 'https://www.assemblee-nationale.fr/dyn/17/scrutins/25';
+    readSuccess(await runToolContract(getMemberTool, { id: profile }), {
+      found: true,
+      member: { id: 'PA10' },
+    });
+    readSuccess(await runToolContract(getVoteTool, { id: rollCall }), {
+      found: true,
+      vote: { id: 'VTANR5L17V25' },
+    });
+    readSuccess(
+      await runToolContract(searchVotesTool, { member_id: profile, chamber: 'assemblee' }),
+      {
+        items: [expect.objectContaining({ id: 'VTANR5L17V25', member_id: 'PA10' })],
+        total: 1,
+      },
+    );
+    readSuccess(await runToolContract(searchAmendmentsTool, { author_id: profile }), {
+      items: [expect.objectContaining({ id: 'senat:amd:7' })],
+      total: 1,
+    });
+    readSuccess(
+      await runToolContract(getVoteTool, {
+        id: 'https://www.assemblee-nationale.fr/dyn/16/scrutins/25',
+      }),
+      { found: false, vote: null },
+    );
+  });
+
   it('accepts the official historical Sénat profile path as an identifier', async () => {
     expect(
       readSuccess(

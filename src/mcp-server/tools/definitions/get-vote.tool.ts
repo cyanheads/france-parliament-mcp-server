@@ -4,7 +4,11 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { invalid, sessionStart } from '../../../services/parliament/identifiers.js';
+import {
+  identifierGuide,
+  invalid,
+  sessionStart,
+} from '../../../services/parliament/identifiers.js';
 import { getVote } from '../../../services/parliament/vote-queries.js';
 import {
   jsonRecord,
@@ -35,7 +39,7 @@ export const getVoteTool = tool('frparl_get_vote', {
   ],
   input: z.object({
     id: optionalText(
-      'VTANR vote ID, scrYYYY-N or official Sénat vote URL. Find IDs with frparl_search_votes. Supply either id or both session and number.',
+      `${identifierGuide.vote} Find IDs with frparl_search_votes. Supply either id or both session and number.`,
     ),
     session: optionalText('Sénat session start year or consecutive YYYY-YYYY. Pair with number.'),
     number: z

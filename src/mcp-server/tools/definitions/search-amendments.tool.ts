@@ -4,6 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { identifierGuide } from '../../../services/parliament/identifiers.js';
 import {
   dispatchSearch,
   searchUnavailableError,
@@ -42,7 +43,10 @@ const output = pageOutput(
       group_code: z.string().nullable().describe('Published political group code.'),
       filing_date: z.string().nullable().describe('Filing calendar date.'),
       stage: z.string().nullable().describe('Committee or public sitting stage.'),
-      fate: z.string().nullable().describe('Normalized outcome when recognized.'),
+      fate: z
+        .string()
+        .nullable()
+        .describe('Normalized outcome when recognized, including fell for Tombé.'),
       raw_fate: z.string().nullable().describe('Published outcome, including unrecognized values.'),
       official_url: z.string().nullable().describe('Official amendment URL.'),
       dispositif: z
@@ -90,7 +94,9 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
     ),
     text_number: optionalText('Sénat text number. Pair with session.'),
     dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
-    author_id: optionalText('ID of the author or a cosigner from frparl_search_members.'),
+    author_id: optionalText(
+      `${identifierGuide.member} Find IDs with frparl_search_members. Matches authors and cosigners.`,
+    ),
     group: optionalText('Political group code.'),
     article: optionalText('Words in the targeted division, such as article 4.'),
     stage: z
@@ -98,9 +104,9 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       .optional()
       .describe('Committee or public sitting.'),
     fate: z
-      .enum(['adopted', 'rejected', 'withdrawn', 'not_moved', 'inadmissible'])
+      .enum(['adopted', 'rejected', 'withdrawn', 'not_moved', 'inadmissible', 'fell'])
       .optional()
-      .describe('Normalized outcome.'),
+      .describe('Normalized outcome. Use fell for amendments marked Tombé.'),
     include_text: z
       .boolean()
       .optional()

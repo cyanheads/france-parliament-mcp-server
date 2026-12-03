@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { getVoteTool } from '../../src/mcp-server/tools/definitions/get-vote.tool.js';
 import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
 import { mirrorDataDir, sqliteOpener } from '../../src/services/mirror/catalog.js';
 import { toolSnapshot } from '../helpers/tool-snapshot.js';
@@ -70,6 +71,37 @@ describe('member departures from the group majority', () => {
         senateGroup.run(id);
         senatePosition.run(id, status ?? null, code ? JSON.stringify({ status_code: code }) : null);
       }
+
+      const presidentPosition = db.prepare(`INSERT INTO vote_positions
+        (source_id,revision,chamber,vote_id,member_id,position,group_code,status,detail)
+        VALUES ('fixture','v1','senat',?,?,?,'ECO',?,?)`);
+      for (const [id, member, date, position, code, status] of [
+        ['scr2007-44', '77058M', '2007-11-29', 'non_votant', '0', 'Sans statut'],
+        ['scr2007-301', '77058M', '2008-09-30', 'non_votant', '0', 'Sans statut'],
+        ['scr2008-301', '77058M', '2008-10-01', 'non_votant', '0', 'Sans statut'],
+        ['scr2008-302', '86034E', '2008-10-01', 'non_votant', '0', 'Sans statut'],
+        ['scr2010-301', '86034E', '2011-09-30', 'non_votant', '0', 'Sans statut'],
+        ['scr2011-301', '86034E', '2011-10-01', 'non_votant', '12', 'Déport'],
+        ['scr2011-302', '98006P', '2011-10-01', 'non_votant', '12', 'Déport'],
+        ['scr2013-301', '98006P', '2014-09-30', 'non_votant', '0', 'Sans statut'],
+        ['scr2013-302', '86034E', '2014-09-30', 'non_votant', '0', 'Sans statut'],
+        ['scr2014-301', '86034E', '2014-10-01', 'non_votant', null, null],
+        ['scr2014-302', '86034E', null, 'non_votant', '0', 'Sans statut'],
+        ['scr2015-179', '86034E', '2016-03-16', 'contre', '8', 'Président de séance'],
+      ] as const) {
+        senateVote.run(id, date);
+        senateGroup.run(id);
+        presidentPosition.run(
+          id,
+          member,
+          position,
+          status,
+          code ? JSON.stringify({ status_code: code }) : null,
+        );
+      }
+      db.exec(
+        "UPDATE vote_groups SET majority='pour', contre=1, non_votant=0, pour=3 WHERE vote_id='scr2015-179';",
+      );
     } finally {
       db.close();
     }
@@ -165,6 +197,98 @@ describe('member departures from the group majority', () => {
         total: 1,
         next_offset: null,
       },
+    );
+  });
+
+  it('preserves ordinary member records and vote detail for a Senate president', async () => {
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '77058M',
+        from_date: '2007-11-29',
+        to_date: '2007-11-29',
+      }),
+      {
+        items: [
+          expect.objectContaining({
+            id: 'scr2007-44',
+            position: 'non_votant',
+            status: 'Sans statut',
+            group_majority: 'contre',
+          }),
+        ],
+        total: 1,
+      },
+    );
+    checkPage(await runToolContract(getVoteTool, { id: 'scr2007-44' }), {
+      found: true,
+      vote: {
+        groups: [expect.objectContaining({ majority: 'contre', contre: 3, non_votant: 1 })],
+        positions: [
+          expect.objectContaining({
+            member_id: '77058M',
+            position: 'non_votant',
+            status: 'Sans statut',
+          }),
+        ],
+      },
+    });
+  });
+
+  it('keeps an actual dissenting vote by a Senate president', async () => {
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '86034E',
+        against_group: true,
+        position: 'contre',
+      }),
+      {
+        items: [
+          expect.objectContaining({
+            id: 'scr2015-179',
+            status: 'Président de séance',
+            group_majority: 'pour',
+          }),
+        ],
+        total: 1,
+      },
+    );
+  });
+
+  it('excludes only dated non-votes within each Senate presidency before paging', async () => {
+    const filtered = { chamber: 'senat', against_group: true, position: 'non_votant' } as const;
+    checkPage(await runToolContract(searchVotesTool, { ...filtered, member_id: '77058M' }), {
+      items: [expect.objectContaining({ id: 'scr2008-301' })],
+      total: 1,
+      next_offset: null,
+    });
+    checkPage(await runToolContract(searchVotesTool, { ...filtered, member_id: '98006P' }), {
+      items: [],
+      total: 0,
+      next_offset: null,
+    });
+    for (const [offset, id] of ['scr2013-302', 'scr2011-301', 'scr2014-302'].entries()) {
+      checkPage(
+        await runToolContract(searchVotesTool, {
+          ...filtered,
+          member_id: '86034E',
+          offset,
+          limit: 1,
+        }),
+        {
+          items: [expect.objectContaining({ id })],
+          total: 3,
+          next_offset: offset < 2 ? offset + 1 : null,
+        },
+      );
+    }
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        ...filtered,
+        member_id: '86034E',
+        offset: 3,
+        limit: 1,
+      }),
+      { items: [], total: 3, next_offset: null },
     );
   });
 });

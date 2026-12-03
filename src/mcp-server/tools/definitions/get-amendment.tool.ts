@@ -58,7 +58,11 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
               .describe('Published division or article being amended.'),
             filing_date: z.string().nullable().optional().describe('Filing calendar date.'),
             stage: z.string().nullable().optional().describe('Committee or public sitting stage.'),
-            fate: z.string().nullable().optional().describe('Normalized outcome when recognized.'),
+            fate: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Normalized outcome when recognized, including fell for Tombé.'),
             raw_fate: z
               .string()
               .nullable()

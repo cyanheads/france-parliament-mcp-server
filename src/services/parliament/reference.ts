@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { organCode } from '../assemblee/normalize-assemblee-member.js';
 import { readSourceStatus, type SourceStatus, withSnapshot } from '../mirror/catalog.js';
 import { publicationBase, sources } from '../mirror/source-files.js';
+import { recoverFallenFate } from './amendment-fates.js';
 import { identifierGuide } from './identifiers.js';
 import { type Data, record, records } from './queries.js';
 
@@ -110,11 +111,16 @@ function snapshotItems(db: SqliteHandle, topic: Exclude<Topic, 'identifiers' | '
       ),
     ];
   }
-  return records(
+  const items = records(
     db,
     'SELECT DISTINCT chamber,code,label,detail FROM reference_values WHERE topic=? ORDER BY chamber,code,label',
     topic,
   );
+  return topic === 'amendment_fates'
+    ? items.map((item) =>
+        item.chamber === 'assemblee' ? recoverFallenFate(item, item.code) : item,
+      )
+    : items;
 }
 
 const baselineVoteCodes = [

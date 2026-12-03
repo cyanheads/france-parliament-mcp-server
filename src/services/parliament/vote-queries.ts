@@ -24,6 +24,22 @@ interface VoteSearch {
   type?: string | undefined;
 }
 const groupJoin = `LEFT JOIN vote_groups g ON g.vote_id=p.vote_id AND g.group_key=CASE WHEN p.chamber='senat' THEN p.group_code ELSE p.group_key END`;
+
+/**
+ * Matricules and inclusive terms overlapping DOSLEG roll-call coverage. Close the open term
+ * when the Sénat elects a successor.
+ * https://www.senat.fr/connaitre-le-senat/lhistoire-du-senat/dossiers-dhistoire/les-presidents-de-la-seconde-chambre-du-parlement/les-presidents-de-la-seconde-chambre-du-parlement.html
+ */
+const senatePresidentialTerms = [
+  ['77058M', '1998-10-01', '2008-09-30'],
+  ['86034E', '2008-10-01', '2011-09-30'],
+  ['98006P', '2011-10-01', '2014-09-30'],
+  ['86034E', '2014-10-01', null],
+] as const;
+const senatePresidentOnVoteDate = senatePresidentialTerms
+  .map(() => '(p.member_id=? AND v.date BETWEEN ? AND COALESCE(?,v.date))')
+  .join(' OR ');
+
 export function searchVotes(input: VoteSearch) {
   if ((input.position || input.against_group) && !input.member_id)
     invalid('member_id', 'Provide member_id to filter that member’s recorded positions.');
@@ -70,11 +86,15 @@ export function searchVotes(input: VoteSearch) {
       f.add(`p.member_id IN (${whereIn(ids)})`, ...ids);
       f.eq('p.position', input.position);
       if (input.against_group)
-        f.add(`g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority
+        f.add(
+          `g.majority IS NOT NULL AND p.group_code IS NOT NULL AND p.position<>g.majority
           AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
             WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
             WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
-          END,0))`);
+              OR ${senatePresidentOnVoteDate}
+          END,0))`,
+          ...senatePresidentialTerms.flat(),
+        );
       fields +=
         ',p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance';
     }
