@@ -93,7 +93,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@cyanheads/mcp-ts-core": "^0.13.25",
+    "@cyanheads/mcp-ts-core": "^0.13.26",
     "better-sqlite3": "^13.2.0",
     "htmlparser2": "^12.0.0",
     "node-cron": "^4.6.0",
