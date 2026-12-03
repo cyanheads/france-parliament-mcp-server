@@ -106,8 +106,11 @@ const spaceCheckIntervalBytes = 8 * 1024 ** 2;
 const rangeChunkBytes = 256 * 1024;
 const maxArchiveRanges = 4096;
 const rangeResumeDelayMs = 1000;
+const rangeStallBudgetMs = 3 * 60_000;
+const maxRangeRetryDelayMs = 60_000;
 
 class IncompleteArchiveBody extends Error {}
+class EmptyArchiveRange extends Error {}
 
 function isIncompleteArchiveTransport(error: unknown): boolean {
   if (!(error instanceof TypeError)) return false;
@@ -309,7 +312,7 @@ interface RangeIdentity {
   totalBytes: number;
 }
 
-function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected?: RangeIdentity) {
+function fetchArchiveRange(url: URL, signal: AbortSignal, start: number, expected?: RangeIdentity) {
   const nextBoundary = start - (start % rangeChunkBytes) + rangeChunkBytes;
   const lastByte = Math.min(nextBoundary, expected?.totalBytes ?? Infinity) - 1;
   const headers = new Headers({
@@ -359,10 +362,10 @@ function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected
         request.throwIfAborted();
         if (!isIncompleteArchiveTransport(error)) throw error;
         if (received === 0)
-          throw new IncompleteArchiveBody('Truncated archive byte range', { cause: error });
+          throw new EmptyArchiveRange('Truncated archive byte range', { cause: error });
       }
       request.throwIfAborted();
-      if (received === 0) throw new IncompleteArchiveBody('Truncated archive byte range');
+      if (received === 0) throw new EmptyArchiveRange('Truncated archive byte range');
       return {
         etag,
         totalBytes,
@@ -373,6 +376,39 @@ function readArchiveRange(url: URL, signal: AbortSignal, start: number, expected
     },
     headers,
   );
+}
+
+async function readArchiveRange(
+  url: URL,
+  signal: AbortSignal,
+  start: number,
+  expected?: RangeIdentity,
+) {
+  let requestUrl = url;
+  let requestSignal = signal;
+  let stallDeadlineMs: number | undefined;
+  let delayMs = rangeResumeDelayMs;
+  for (;;) {
+    try {
+      return await fetchArchiveRange(requestUrl, requestSignal, start, expected);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof EmptyArchiveRange)) throw error;
+      if (stallDeadlineMs === undefined) {
+        stallDeadlineMs = Date.now() + rangeStallBudgetMs;
+        requestSignal = AbortSignal.any([signal, AbortSignal.timeout(rangeStallBudgetMs)]);
+      }
+      if (Date.now() + delayMs >= stallDeadlineMs) throw error;
+      try {
+        await setTimeout(delayMs, undefined, { signal: requestSignal });
+      } finally {
+        signal.throwIfAborted();
+      }
+      requestUrl = new URL(url);
+      requestUrl.searchParams.set('verify', randomUUID());
+      delayMs = Math.min(2 * delayMs, maxRangeRetryDelayMs);
+    }
+  }
 }
 
 async function fetchRangedArchive(url: URL, signal: AbortSignal): Promise<Response> {

@@ -3,12 +3,14 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { readLiveAmendment } from '../../src/services/mirror/publication-feed.js';
 import { downloadSource, fetchSource, sources } from '../../src/services/mirror/source-files.js';
 import { jsonArchive } from './archive-fixture.js';
 
 vi.mock('node:fs/promises', { spy: true });
+vi.mock('node:timers/promises', { spy: true });
 
 it('validates every redirect before issuing the next request', async () => {
   const fetch = vi.fn(async (_url: string, init: RequestInit) => {
@@ -263,7 +265,10 @@ it.each([
   'changed ETag',
   'progressive',
   'progressive socket close',
+  'reset bursts',
   'stalled',
+  'slow stall',
+  'cancelled backoff',
   'invalid total',
   'cancelled',
 ] as const)(
@@ -282,6 +287,15 @@ it.each([
     const abort = new AbortController();
     const cancellation = new Error('Cancelled range fixture');
     let fullTransfers = 0;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const emptyAt = new Map<number, number[]>();
+    vi.mocked(delay).mockImplementation(async (ms = 1, value, options) => {
+      if (entity === 'cancelled backoff' && emptyAt.size > 0) abort.abort(cancellation);
+      options?.signal?.throwIfAborted();
+      now += ms;
+      return value;
+    });
     vi.stubGlobal('fetch', async (request: string, init: RequestInit) => {
       const url = new URL(request);
       if (url.pathname === new URL(source.dataset).pathname) {
@@ -302,15 +316,44 @@ it.each([
       const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? [];
       const start = Number(first);
       const end = Math.min(Number(last), bytes.length - 1);
+      const emptyTimes = emptyAt.get(start) ?? [];
+      if (entity === 'slow stall' && start > 0) now += 70_000;
+      const stalled = start > 0 && ['stalled', 'slow stall', 'cancelled backoff'].includes(entity);
+      if (stalled) {
+        emptyTimes.push(now);
+        emptyAt.set(start, emptyTimes);
+        if (emptyTimes.length > 10) throw new Error('Range retry budget exceeded');
+      }
+      if (entity === 'reset bursts' && emptyTimes.length < 3) {
+        emptyTimes.push(now);
+        emptyAt.set(start, emptyTimes);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(Object.assign(new TypeError('range reset'), { code: 'ECONNRESET' }));
+            },
+          }),
+          {
+            status: 206,
+            headers: {
+              'content-range': `bytes ${start}-${end}/${bytes.length}`,
+              etag: '"original"',
+            },
+          },
+        );
+      }
       if (entity === 'cancelled' && start > 0) abort.abort(cancellation);
       const progressive = entity === 'progressive' || entity === 'progressive socket close';
       const limit = progressive ? 64_000 : 5;
-      const body =
-        entity === 'stalled' && start > 0
-          ? new Uint8Array()
-          : progressive || (start === 0 && ['stable', 'stalled', 'cancelled'].includes(entity))
-            ? bytes.subarray(start, Math.min(start + limit, end + 1))
-            : bytes.subarray(start, end + 1);
+      const body = stalled
+        ? new Uint8Array()
+        : progressive ||
+            (start === 0 &&
+              ['stable', 'stalled', 'slow stall', 'cancelled', 'cancelled backoff'].includes(
+                entity,
+              ))
+          ? bytes.subarray(start, Math.min(start + limit, end + 1))
+          : bytes.subarray(start, end + 1);
       const total = entity === 'invalid total' && start > 0 ? bytes.length + 1 : bytes.length;
       let sent = false;
       const responseBody =
@@ -343,17 +386,23 @@ it.each([
     });
     try {
       const download = downloadSource('an-scrutins', undefined, dir, abort.signal, undefined);
-      if (['intact', 'stable', 'progressive', 'progressive socket close'].includes(entity)) {
+      if (
+        ['intact', 'stable', 'progressive', 'progressive socket close', 'reset bursts'].includes(
+          entity,
+        )
+      ) {
         const copy = await download;
         expect(copy.md5).toBe(md5);
         expect(await readFile(copy.file)).toEqual(Buffer.from(bytes));
         expect(await readdir(dir)).toEqual([basename(copy.file)]);
       } else {
-        if (entity === 'cancelled') await expect(download).rejects.toBe(cancellation);
+        if (entity === 'cancelled' || entity === 'cancelled backoff')
+          await expect(download).rejects.toBe(cancellation);
         else {
           const errors = {
             'changed ETag': 'Archive identity changed during ranged download',
             stalled: 'Truncated archive byte range',
+            'slow stall': 'Truncated archive byte range',
             'invalid total': 'Invalid archive Content-Range',
           };
           await expect(download).rejects.toThrow(errors[entity as keyof typeof errors]);
@@ -361,12 +410,30 @@ it.each([
         expect(await readdir(dir)).toEqual([]);
       }
       expect(fullTransfers).toBe(3);
+      if (entity === 'stalled') {
+        const times = emptyAt.get(5) ?? [];
+        expect(times.map((t) => t - (times[0] ?? 0))).toEqual([
+          0, 1000, 3000, 7000, 15000, 31000, 63000, 123000,
+        ]);
+      }
+      if (entity === 'reset bursts') {
+        expect(ranges.map(({ range }) => range)).toEqual([
+          ...Array(4).fill('bytes=0-262143'),
+          ...Array(4).fill(`bytes=262144-${bytes.length - 1}`),
+        ]);
+        for (const times of emptyAt.values()) {
+          expect(times.map((t) => t - (times[0] ?? 0))).toEqual([0, 1000, 3000]);
+        }
+        return;
+      }
       const resumedStarts = {
         intact: [],
         stable: [5],
         progressive: [64_000, 128_000, 192_000, 256_000],
         'progressive socket close': [64_000, 128_000, 192_000, 256_000],
-        stalled: [5, 5, 5],
+        stalled: Array<number>(8).fill(5),
+        'slow stall': Array<number>(4).fill(5),
+        'cancelled backoff': [5],
         cancelled: [5],
         'changed ETag': [],
         'invalid total': [],
@@ -377,7 +444,7 @@ it.each([
           range: `bytes=${start}-262143`,
           ifMatch: '"original"',
         })),
-        ...(['stalled', 'cancelled'].includes(entity)
+        ...(['stalled', 'slow stall', 'cancelled', 'cancelled backoff'].includes(entity)
           ? []
           : [{ range: `bytes=262144-${bytes.length - 1}`, ifMatch: '"original"' }]),
       ]);
@@ -386,6 +453,8 @@ it.each([
           resumedStarts.length + 1,
         );
     } finally {
+      clock.mockRestore();
+      vi.mocked(delay).mockRestore();
       vi.unstubAllGlobals();
       await rm(dir, { recursive: true, force: true });
     }
