@@ -10,6 +10,7 @@ type ExpectedPage = {
   next_offset?: number | null;
   notices?: string[];
   effective_limit?: number;
+  selectors?: Record<string, string | number | boolean>;
 };
 
 async function search(
@@ -22,12 +23,17 @@ async function search(
   const block = result.content[0];
   const json = block?.type === 'text' ? /^```json\n([^\n]+)\n```/.exec(block.text)?.[1] : undefined;
   if (!json) throw new Error('Expected a fenced JSON object.');
-  const { notices, effective_limit, ...body } = expected;
+  const { notices, effective_limit, selectors, ...body } = expected;
   expect(JSON.parse(json)).toMatchObject(body);
   const text = JSON.stringify(result.content);
   for (const notice of notices ?? []) expect(text).toContain(notice);
   if (effective_limit !== undefined)
     expect(text).toContain(`effective_limit:** ${effective_limit}`);
+  if (selectors !== undefined) {
+    for (const [key, value] of Object.entries(selectors)) {
+      expect(text).toContain(`\\"${key}\\":${JSON.stringify(JSON.stringify(value)).slice(1, -1)}`);
+    }
+  }
   return result;
 }
 
@@ -36,7 +42,7 @@ describe('Sénat constituency selectors', () => {
 
   beforeEach(() =>
     editToolSnapshot((db) => {
-      const insert = db.prepare(`INSERT INTO members
+      const insertSenat = db.prepare(`INSERT INTO members
         (source_id,revision,chamber,id,name,status,department,constituency)
         VALUES ('fixture','v1','senat',?,?,?,?,?)`);
       for (const [id, name, status, label] of [
@@ -49,8 +55,31 @@ describe('Sénat constituency selectors', () => {
         ['12352A', 'Étranger Exemple', 'current', 'Français établis hors de France'],
         ['12353A', 'Ancien Exemple', 'former', 'Corse'],
         ['12354A', 'Ain Exemple', 'current', 'Ain'],
+        ['12355A', 'Allier Sénateur', 'current', 'Allier'],
+        ['12356A', 'Ariège Sénateur', 'current', 'Ariège'],
       ] as const) {
-        insert.run(id, name, status, label, label);
+        insertSenat.run(id, name, status, label, label);
+      }
+      const insertAssemblee = db.prepare(`INSERT INTO members
+        (source_id,revision,chamber,id,name,status,department,constituency,detail)
+        VALUES ('fixture','v1','assemblee',?,?,?,?,?,?)`);
+      for (const [id, name, status, department, constituency, code] of [
+        ['PA21', 'Ain Député', 'current', 'Ain', '2', '01'],
+        ['PA22', 'Allier Député', 'current', 'Allier', '1', '03'],
+        ['PA23', 'Ariège Député', 'current', 'Ariège', '1', '09'],
+        ['PA24', 'Corse Député', 'current', 'Corse-du-Sud', '1', '2A'],
+        ['PA25', 'Étranger Député', 'current', 'Français établis hors de France', '10', '099'],
+        ['PA26', 'Ancien Étranger Député', 'former', 'Français établis hors de France', '1', '099'],
+        ['PA27', 'Nord Première Circo', 'current', 'Nord', '1', '59'],
+      ] as const) {
+        insertAssemblee.run(
+          id,
+          name,
+          status,
+          department,
+          constituency,
+          JSON.stringify({ department_code: code }),
+        );
       }
     }),
   );
@@ -121,8 +150,102 @@ describe('Sénat constituency selectors', () => {
     );
   });
 
-  it('gives recovery for an unknown or inexact Sénat code', async () => {
-    for (const department of ['1', '00000', '2A!']) {
+  it('matches overseas selectors 99 and 099 identically across both chambers while preserving department_code and selector echo', async () => {
+    const currentOverseas = [
+      expect.objectContaining({ id: 'PA25', chamber: 'assemblee', department_code: '099' }),
+      expect.objectContaining({ id: '12352A', chamber: 'senat', department_code: null }),
+    ];
+    for (const department of ['99', '099', ' 099 ']) {
+      const trimmed = department.trim();
+      await search(
+        { department, status: 'current' },
+        {
+          items: currentOverseas,
+          total: 2,
+          next_offset: null,
+          selectors: { department: trimmed, status: 'current' },
+        },
+      );
+      await search(
+        { department, chamber: 'assemblee', status: 'current' },
+        {
+          items: [
+            expect.objectContaining({ id: 'PA25', chamber: 'assemblee', department_code: '099' }),
+          ],
+          total: 1,
+          selectors: { department: trimmed, chamber: 'assemblee', status: 'current' },
+        },
+      );
+      await search(
+        { department, chamber: 'senat', status: 'current' },
+        {
+          items: [
+            expect.objectContaining({ id: '12352A', chamber: 'senat', department_code: null }),
+          ],
+          total: 1,
+          selectors: { department: trimmed, chamber: 'senat', status: 'current' },
+        },
+      );
+    }
+
+    await search(
+      { department: '99', limit: 2, offset: 0 },
+      {
+        items: currentOverseas,
+        total: 3,
+        next_offset: 2,
+        selectors: { department: '99' },
+      },
+    );
+    await search(
+      { department: '099', limit: 2, offset: 2 },
+      {
+        items: [
+          expect.objectContaining({
+            id: 'PA26',
+            chamber: 'assemblee',
+            status: 'former',
+            department_code: '099',
+          }),
+        ],
+        total: 3,
+        next_offset: null,
+        selectors: { department: '099' },
+      },
+    );
+  });
+
+  it('normalizes single-digit department codes 1–9 across both chambers without matching Assemblée constituency numbers', async () => {
+    for (const [unpadded, padded, senatId, assembleeId] of [
+      ['1', '01', '12354A', 'PA21'],
+      ['3', '03', '12355A', 'PA22'],
+      ['9', '09', '12356A', 'PA23'],
+    ] as const) {
+      const expectedItems = [
+        expect.objectContaining({ id: assembleeId, chamber: 'assemblee', department_code: padded }),
+        expect.objectContaining({ id: senatId, chamber: 'senat', department_code: padded }),
+      ];
+      await search(
+        { department: unpadded },
+        {
+          items: expectedItems,
+          total: 2,
+          selectors: { department: unpadded },
+        },
+      );
+      await search(
+        { department: padded },
+        {
+          items: expectedItems,
+          total: 2,
+          selectors: { department: padded },
+        },
+      );
+    }
+  });
+
+  it('gives recovery for unknown, over-padded, or malformed department codes across both chambers', async () => {
+    for (const department of ['075', '009', '003', '00000', '0', '00', '0099', '2A!']) {
       await search(
         { chamber: 'senat', department },
         {
@@ -131,15 +254,25 @@ describe('Sénat constituency selectors', () => {
           notices: ['Try a Sénat constituency name or code, or broaden the other filters.'],
         },
       );
+      await search(
+        { chamber: 'assemblee', department },
+        {
+          items: [],
+          total: 0,
+          notices: [
+            'Try a department name or code, or broaden the other filters. Former deputies outside the 17th legislature roster are absent.',
+          ],
+        },
+      );
+      await search(
+        { department },
+        {
+          items: [],
+          total: 0,
+          notices: ['Try a department or constituency name or code, or broaden the other filters.'],
+        },
+      );
     }
-    await search(
-      { department: '00000' },
-      {
-        items: [],
-        total: 0,
-        notices: ['Try a department or constituency name or code, or broaden the other filters.'],
-      },
-    );
   });
 
   it('keeps invalid-query recovery when a constituency code is supplied', async () => {

@@ -76,11 +76,42 @@ function senateIdentity(actor: AnObject) {
   return null;
 }
 
+interface DatedSpan {
+  end: string | null;
+  id: string;
+  start: string | null;
+}
+
+interface AssemblyTerm extends DatedSpan {
+  mandate: AnObject;
+}
+
+function effectiveStart(mandate: AnObject): string | null {
+  return date(object(mandate.mandature).datePriseFonction) ?? date(mandate.dateDebut);
+}
+
+function isOpenSpan(span: DatedSpan): boolean {
+  return span.start !== null && span.end === null;
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareSpans(a: DatedSpan, b: DatedSpan): number {
+  return (
+    compareText(a.start ?? '', b.start ?? '') ||
+    Number(isOpenSpan(a)) - Number(isOpenSpan(b)) ||
+    compareText(a.end ?? '', b.end ?? '') ||
+    compareText(a.id, b.id)
+  );
+}
+
 /** Keep parliamentary service history while excluding contact and staff records. */
 export function normalizeAssembleeMember(
   actor: AnObject,
   organs: ReadonlyMap<string, AnObject>,
-  source: SourceInput,
+  source: Pick<SourceInput, 'sourceId' | 'revision'>,
 ): SourceBatch[] {
   const id = requiredUid(actor.uid, /^PA\d+$/, 'member');
   const { ident, infoNaissance, dateDeces } = object(actor.etatCivil);
@@ -90,15 +121,33 @@ export function normalizeAssembleeMember(
   const memberships: SourceRow<'memberships'>[] = [];
   const mandates = list(object(actor.mandats).mandat).map(object);
   const terms = mandates
-    .filter((mandate) => mandate.typeOrgane === 'ASSEMBLEE')
-    .sort((a, b) => (date(a.dateDebut) ?? '').localeCompare(date(b.dateDebut) ?? ''));
-  const currentTerm = terms.findLast((term) => !date(term.dateFin));
+    .filter((mandate) => string(mandate.typeOrgane) === 'ASSEMBLEE')
+    .map<AssemblyTerm>((mandate) => ({
+      mandate,
+      id: uid(mandate.uid) ?? '',
+      start: effectiveStart(mandate),
+      end: date(mandate.dateFin),
+    }))
+    .sort(compareSpans);
+  const currentTerm = terms.findLast(isOpenSpan);
   const latestTerm = currentTerm ?? terms.at(-1);
-  const earliestTerm = terms[0];
-  const termStart = date(latestTerm?.dateDebut);
-  const termEnd = date(latestTerm?.dateFin);
-  const place = object(object(latestTerm?.election).lieu);
-  let latestGroup: { start: string; code: string | null; label: string | null } | undefined;
+  const firstDate = terms.reduce<string | null>(
+    (earliest, term) =>
+      term.start && (!earliest || term.start < earliest) ? term.start : earliest,
+    null,
+  );
+  const lastDate = currentTerm
+    ? null
+    : terms.reduce<string | null>(
+        (latest, term) => (term.end && (!latest || term.end > latest) ? term.end : latest),
+        null,
+      );
+  const termStart = latestTerm?.start ?? null;
+  const termEnd = latestTerm?.end ?? null;
+  const place = object(object(latestTerm?.mandate.election).lieu);
+  let latestGroup:
+    | { start: string; end: string | null; id: string; code: string | null; label: string | null }
+    | undefined;
   for (const mandate of mandates) {
     const mandateId = requiredUid(mandate.uid, /^PM\d+$/, 'mandate');
     const kind = string(mandate.typeOrgane);
@@ -137,9 +186,16 @@ export function normalizeAssembleeMember(
         startDate &&
         (!termStart || !endDate || endDate >= termStart) &&
         (termEnd ? startDate <= termEnd : !endDate) &&
-        (!latestGroup || startDate > latestGroup.start)
+        (!latestGroup ||
+          compareSpans({ start: startDate, end: endDate, id: mandateId }, latestGroup) > 0)
       ) {
-        latestGroup = { start: startDate, code: organCode(organ) ?? organId, label };
+        latestGroup = {
+          start: startDate,
+          end: endDate,
+          id: mandateId,
+          code: organCode(organ) ?? organId,
+          label,
+        };
       }
     }
   }
@@ -153,8 +209,8 @@ export function normalizeAssembleeMember(
       group_name: latestGroup?.label ?? null,
       department: string(place.departement),
       constituency: string(place.numCirco),
-      first_date: date(earliestTerm?.dateDebut),
-      last_date: termEnd,
+      first_date: firstDate,
+      last_date: lastDate,
       senate_hint: senate?.matricule ?? null,
       official_url: latestTerm ? `${assembly}/dyn/deputes/${id}` : (senate?.url ?? null),
       detail: JSON.stringify({

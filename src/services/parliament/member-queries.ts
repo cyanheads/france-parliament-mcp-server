@@ -45,6 +45,25 @@ type MemberRow = DbRow & {
 };
 
 const byName = new Intl.Collator('fr', { sensitivity: 'base' });
+const assembleeOverseasDepartmentCode = '099';
+
+function normalizeDepartmentSelector(value: string): {
+  assembleeCode: string;
+  senatCode: string;
+} {
+  const upper = value.toUpperCase();
+  if (/^[1-9]$/.test(upper)) {
+    const padded = `0${upper}`;
+    return { assembleeCode: padded, senatCode: padded };
+  }
+  if (upper === senateOverseasElectorateCode || upper === assembleeOverseasDepartmentCode) {
+    return {
+      assembleeCode: assembleeOverseasDepartmentCode,
+      senatCode: senateOverseasElectorateCode,
+    };
+  }
+  return { assembleeCode: upper, senatCode: upper };
+}
 
 function committeeMembers(db: SqliteHandle, query: string): Set<string> {
   const committeeRows = db
@@ -77,18 +96,21 @@ export function searchMembers(input: MemberSearch) {
       CASE WHEN m.chamber='senat' THEN b.an_id ELSE b.sn_id END other_id
       FROM members m LEFT JOIN member_bridge b ON b.an_id=m.id OR b.sn_id=m.id ${f.sql}`)
       .all(...f.args);
-    const department = input.department;
-    const requestedCode = department?.toUpperCase();
+    const department = input.department?.trim();
+    const departmentCodes = department ? normalizeDepartmentSelector(department) : undefined;
     const hits = rows.filter((row) => {
       if (committees && !committees.has(row.id)) return false;
       if (input.group && !labelMatches(input.group, row.group_code, row.group_name)) return false;
-      if (!department) return true;
+      if (!department || !departmentCodes) return true;
       if (row.chamber === 'assemblee') {
-        return labelMatches(department, row.department, row.department_code);
+        return (
+          labelMatches(department, row.department) ||
+          row.department_code?.toUpperCase() === departmentCodes.assembleeCode
+        );
       }
       return (
         labelMatches(department, row.department, row.constituency) ||
-        senateConstituencyCode(row.constituency) === requestedCode
+        senateConstituencyCode(row.constituency) === departmentCodes.senatCode
       );
     });
     hits.sort(

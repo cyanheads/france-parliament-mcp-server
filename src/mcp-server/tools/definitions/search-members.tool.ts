@@ -75,7 +75,7 @@ export const searchMembersTool = tool('frparl_search_members', {
     status: z.enum(['current', 'former']).optional().describe('Current or former member.'),
     group: optionalText('Political group code or words from its name.'),
     department: optionalText(
-      'Department name or code, or a Sénat constituency name or code. Use 99 for Sénat members representing French citizens abroad.',
+      'Department name or code (1–9 or 01–09), or a Sénat constituency name or code. Use 99 or 099 for members representing French citizens abroad in both chambers.',
     ),
     committee: optionalText('Committee identifier or words from its name.'),
     ...pagination,
