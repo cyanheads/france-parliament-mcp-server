@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "france-parliament-mcp-server",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Search deputies, senators, bills, roll-call votes, and amendments from France's Assemblée nationale and Sénat via MCP. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "repository": {

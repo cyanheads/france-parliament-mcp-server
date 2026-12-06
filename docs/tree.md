@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 22:40:31
+Generated on: 2026-12-06 13:54:04
 
 ```text
 france-parliament-mcp-server/
@@ -210,6 +210,7 @@ france-parliament-mcp-server/
 │   │   ├── dossier-bridge.test.ts
 │   │   ├── exports-fixture.ts
 │   │   ├── lifecycle.test.ts
+│   │   ├── normalize-assemblee-member.test.ts
 │   │   ├── read-assemblee.test.ts
 │   │   ├── read-odsen.test.ts
 │   │   ├── record-integrity.test.ts

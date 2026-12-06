@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-06
+
+Accept official Assemblée amendment URLs, link multi-dossier censure votes, exclude superseded Sénat amendment revisions, unpack Assemblée dysfonctionnement vote corrections, and fix member, dossier, vote, and reference queries.
+
 ## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-03
 
 Select dossier sections and find amendments by their published number.
