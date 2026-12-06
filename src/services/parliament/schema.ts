@@ -37,6 +37,7 @@ const logicalKeys = {
   dossier_events: ['chamber', 'dossier_id', 'event_id'],
   dossier_event_texts: ['chamber', 'dossier_id', 'event_id', 'text_id', 'role'],
   votes: ['chamber', 'id'],
+  vote_dossiers: ['chamber', 'vote_id', 'dossier_id'],
   vote_positions: ['chamber', 'vote_id', 'member_id'],
   vote_groups: ['chamber', 'vote_id', 'group_key'],
   vote_corrections: ['chamber', 'vote_id', 'ordinal'],
@@ -63,6 +64,7 @@ const indexes: Partial<Record<Table, readonly string[]>> = {
   dossier_events: ['dossier_id,date,ordinal', 'dossier_id,event_id'],
   dossier_event_texts: ['dossier_id,event_id'],
   votes: ['id', 'dossier_id,date,id', 'date,id', 'vote_type,date', 'outcome,date'],
+  vote_dossiers: ['dossier_id,chamber,vote_id', 'vote_id,chamber,dossier_id'],
   vote_positions: [
     'vote_id,position,group_code,member_id',
     'member_id,vote_id',
@@ -85,54 +87,129 @@ const indexes: Partial<Record<Table, readonly string[]>> = {
   reference_values: ['topic,chamber,code'],
 };
 
-/** Detect a staged search schema without depending on framework metadata. */
+const baseNumberIndexes = [
+  [
+    'amendments_by_base_number',
+    `CREATE INDEX amendments_by_base_number ON amendments((${amendmentNumberKey}),filing_date DESC,id)`,
+  ],
+  [
+    'vote_amendments_by_base_number',
+    `CREATE INDEX vote_amendments_by_base_number ON vote_amendments((${amendmentNumberKey}),vote_id)`,
+  ],
+] as const;
+
+/** Parse a non-negative integer AMELI revision from detail JSON, returning NULL when absent or non-numeric. */
+export function senatRevisionSql(alias = ''): string {
+  const col = alias ? `${alias}.detail` : 'detail';
+  const raw = `trim(json_extract(${col},'$.rev'))`;
+  return `CASE WHEN json_type(${col},'$.rev') IN ('text','integer') AND ${raw}<>'' AND ${raw} NOT GLOB '*[^0-9]*' THEN CAST(${raw} AS INTEGER) END`;
+}
+
+/** Detect an up-to-date staged search schema without depending on framework metadata. */
 export function hasAmendmentSearchIndexes(db: SqliteHandle): boolean {
-  return Boolean(
-    db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='amendments_by_base_number'",
-      )
-      .get(),
+  const indexSql = db.prepare<{ sql: string | null }>(
+    "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
   );
+  const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+  return (
+    baseNumberIndexes.every(([name, sql]) => indexSql.get(name)?.sql === sql) &&
+    Boolean(hasTable.get('superseded_amendments')) &&
+    Boolean(hasTable.get('vote_dossiers')) &&
+    Boolean(indexSql.get('vote_dossiers_by_dossier_id_chamber_vote_id')?.sql) &&
+    Boolean(indexSql.get('vote_dossiers_by_vote_id_chamber_dossier_id')?.sql)
+  );
+}
+
+/** Drop and recreate base-number expression indexes with the current normalization SQL. */
+export function rebuildAmendmentBaseNumberIndexes(db: SqliteHandle): void {
+  for (const [name, sql] of baseNumberIndexes) {
+    db.exec(`DROP INDEX IF EXISTS ${name}; ${sql}; ANALYZE ${name};`);
+  }
+}
+
+/** Create the side table holding Sénat amendment IDs superseded by a higher numeric revision. */
+export function initializeSupersededAmendments(db: SqliteHandle): void {
+  db.exec('CREATE TABLE IF NOT EXISTS superseded_amendments(id TEXT PRIMARY KEY) WITHOUT ROWID');
+}
+
+/** Materialize superseded Sénat revision IDs (strictly lower numeric rev on the same text_id and base number). */
+export function rebuildSupersededAmendments(db: SqliteHandle): void {
+  initializeSupersededAmendments(db);
+  const rev = senatRevisionSql();
+  db.exec(`
+    DELETE FROM superseded_amendments;
+    INSERT INTO superseded_amendments(id)
+    WITH parsed AS (
+      SELECT id,text_id,(${amendmentNumberKey}) AS base_number,${rev} AS rev
+      FROM amendments
+      WHERE chamber='senat' AND text_id IS NOT NULL AND text_id<>''
+        AND number IS NOT NULL AND trim(number)<>''
+    ), ranked AS (
+      SELECT id,rev,max(rev) OVER (PARTITION BY text_id,base_number) AS max_rev
+      FROM parsed WHERE rev IS NOT NULL
+    )
+    SELECT id FROM ranked WHERE rev<max_rev;
+    ANALYZE superseded_amendments;
+  `);
+}
+
+/** Recompute amendment coverage excluding superseded Sénat revisions. */
+export function refreshAmendmentCoverage(db: SqliteHandle): void {
+  db.exec(`
+    DELETE FROM coverage WHERE family='amendments';
+    INSERT INTO coverage
+      SELECT a.chamber,'amendments',a.stage,min(a.filing_date),max(a.filing_date),count(*)
+      FROM amendments a
+      WHERE NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id)
+      GROUP BY a.chamber,a.stage;
+  `);
+}
+
+/** Create the vote_dossiers join table and backfill single-dossier links on migrated snapshots. */
+export function backfillVoteDossiers(db: SqliteHandle): void {
+  ensureTableSchema(db, 'vote_dossiers');
+  db.exec(`
+    INSERT OR IGNORE INTO vote_dossiers(source_id,revision,vote_id,chamber,dossier_id,vote_link)
+    SELECT v.source_id,v.revision,v.id,v.chamber,v.dossier_id,v.vote_link
+    FROM votes v
+    WHERE v.dossier_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM dossiers d WHERE d.chamber=v.chamber AND d.id=v.dossier_id);
+    ANALYZE vote_dossiers;
+  `);
 }
 
 /** Install search keys on both full and overlay-only staged generations. */
 export function initializeAmendmentSearchIndexes(db: SqliteHandle): void {
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS amendments_by_base_number
-      ON amendments((${amendmentNumberKey}),filing_date DESC,id);
-    CREATE INDEX IF NOT EXISTS vote_amendments_by_base_number
-      ON vote_amendments((${amendmentNumberKey}),vote_id);
-  `);
+  rebuildAmendmentBaseNumberIndexes(db);
   initializeAmendmentGroupAliases(db);
-  db.exec(`
-    ANALYZE amendments_by_base_number;
-    ANALYZE amendments_by_group_label_date;
-    ANALYZE vote_amendments_by_base_number;
-  `);
+  db.exec('ANALYZE amendments_by_group_label_date;');
+}
+
+function ensureTableSchema(db: SqliteHandle, table: Table): void {
+  const key = logicalKeys[table];
+  if (table !== 'amendments') {
+    const names: readonly string[] = columns[table];
+    const fields = names.map(
+      (name) =>
+        `"${name}" ${columnType(name)}${key.some((column) => column === name) ? ' NOT NULL' : ''}`,
+    );
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS ${table}(source_id TEXT NOT NULL,revision TEXT NOT NULL,${fields.join(',')})`,
+    );
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_key ON ${table}(${key.join(',')})`);
+  db.exec(`CREATE INDEX IF NOT EXISTS ${table}_source ON ${table}(source_id)`);
+  for (const spec of indexes[table] ?? []) {
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS ${table}_by_${spec.replaceAll(',', '_')} ON ${table}(${spec})`,
+    );
+  }
 }
 
 /** Install related tables and access paths beside the framework-owned amendments table. */
 export function initializeSchema(db: SqliteHandle): void {
-  for (const [table, key] of Object.entries(logicalKeys)) {
-    if (table !== 'amendments') {
-      const names: readonly string[] = columns[table as Table];
-      const fields = names.map(
-        (name) =>
-          `"${name}" ${columnType(name)}${key.some((column) => column === name) ? ' NOT NULL' : ''}`,
-      );
-      db.exec(
-        `CREATE TABLE IF NOT EXISTS ${table}(source_id TEXT NOT NULL,revision TEXT NOT NULL,${fields.join(',')})`,
-      );
-    }
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_key ON ${table}(${key.join(',')})`);
-    db.exec(`CREATE INDEX IF NOT EXISTS ${table}_source ON ${table}(source_id)`);
-  }
-  for (const [table, specs] of Object.entries(indexes)) {
-    for (const spec of specs)
-      db.exec(
-        `CREATE INDEX IF NOT EXISTS ${table}_by_${spec.replaceAll(',', '_')} ON ${table}(${spec})`,
-      );
+  for (const table of Object.keys(logicalKeys) as Table[]) {
+    ensureTableSchema(db, table);
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS member_bridge(an_id TEXT PRIMARY KEY, sn_id TEXT UNIQUE NOT NULL);
@@ -143,6 +220,7 @@ export function initializeSchema(db: SqliteHandle): void {
     CREATE VIRTUAL TABLE IF NOT EXISTS votes_fts USING fts5(title,content='votes',tokenize='unicode61 remove_diacritics 2');
     CREATE VIRTUAL TABLE IF NOT EXISTS amendment_articles USING fts5(article,content='amendments',tokenize='unicode61 remove_diacritics 2');
   `);
+  initializeSupersededAmendments(db);
   initializeAmendmentSearchIndexes(db);
 }
 
@@ -229,6 +307,7 @@ export function finalizeGeneration(db: SqliteHandle): void {
     bridgeDossiers(db);
     linkSenatVoteAmendments(db);
     rebuildAmendmentGroupSpans(db);
+    rebuildSupersededAmendments(db);
     db.exec(`
       UPDATE members AS m SET
         first_date=(SELECT MIN(start_date) FROM mandates WHERE member_id=m.id),
@@ -261,8 +340,8 @@ export function finalizeGeneration(db: SqliteHandle): void {
       INSERT INTO coverage SELECT chamber,'members',NULL,min(first_date),max(last_date),count(*) FROM members WHERE status IN ('current','former') GROUP BY chamber;
       INSERT INTO coverage SELECT chamber,'dossiers',NULL,min(last_date),max(last_date),count(*) FROM dossiers GROUP BY chamber;
       INSERT INTO coverage SELECT chamber,'votes',NULL,min(date),max(date),count(*) FROM votes GROUP BY chamber;
-      INSERT INTO coverage SELECT chamber,'amendments',stage,min(filing_date),max(filing_date),count(*) FROM amendments GROUP BY chamber,stage;
-      ANALYZE;
     `);
+    refreshAmendmentCoverage(db);
+    db.exec('ANALYZE;');
   });
 }

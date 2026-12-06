@@ -57,7 +57,9 @@ export const getVoteTool = tool('frparl_get_vote', {
       .enum(['pour', 'contre', 'abstention', 'non_votant'])
       .optional()
       .describe('Show only the named position.'),
-    group: optionalText('Filter named positions by group code or words in its label.'),
+    group: optionalText(
+      'Filter named positions by group code or words in its label, including verified Sénat AMELI aliases on the vote date and dated Assemblée groups on anonymous PO0 votes.',
+    ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the vote resolved.'),
@@ -73,7 +75,15 @@ export const getVoteTool = tool('frparl_get_vote', {
           .string()
           .nullable()
           .optional()
-          .describe('Linked dossier ID for frparl_get_dossier.'),
+          .describe(
+            'Linked dossier ID for frparl_get_dossier when the vote resolves to a single dossier; null when unlinked or linked to multiple dossiers.',
+          ),
+        dossier_ids: z
+          .array(z.string())
+          .optional()
+          .describe(
+            'Sorted linked legislative dossier IDs for frparl_get_dossier. Empty when unlinked, one ID for single-dossier votes, or multiple IDs for multi-dossier votes such as Article 49.3 censure motions.',
+          ),
         tallies: jsonRecord
           .nullable()
           .optional()
@@ -87,7 +97,9 @@ export const getVoteTool = tool('frparl_get_vote', {
         corrections: z
           .array(jsonRecord)
           .optional()
-          .describe('Published corrections to individual votes.'),
+          .describe(
+            'Published corrections to individual votes. Assemblée corrections include unpacked dysfonctionnement rows with canonical position and source_position.',
+          ),
         amendments: z
           .array(jsonRecord)
           .optional()

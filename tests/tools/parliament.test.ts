@@ -14,9 +14,11 @@ import { searchAmendmentsTool } from '../../src/mcp-server/tools/definitions/sea
 import { searchDossiersTool } from '../../src/mcp-server/tools/definitions/search-dossiers.tool.js';
 import { searchMembersTool } from '../../src/mcp-server/tools/definitions/search-members.tool.js';
 import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
+import { amendmentId } from '../../src/services/parliament/identifiers.js';
 import {
   amendmentHtml,
   dossierUrl,
+  editToolSnapshot,
   memberUrl,
   toolSnapshot,
   voteUrl,
@@ -463,6 +465,8 @@ describe('published mirror', () => {
         items: [
           expect.objectContaining({
             id: 'scr2024-7',
+            dossier_id: 'pjl24-100',
+            dossier_ids: ['pjl24-100'],
             member_id: '12345A',
             position: 'pour',
             group_majority: 'contre',
@@ -507,6 +511,8 @@ describe('published mirror', () => {
         effective_limit: 1,
         vote: {
           id: 'scr2024-7',
+          dossier_id: 'pjl24-100',
+          dossier_ids: ['pjl24-100'],
           tallies: { pour: 1, contre: 2 },
           next_offset: 1,
           positions_total: 2,
@@ -732,6 +738,140 @@ describe('published mirror', () => {
       http.restore();
       vi.useRealTimers();
     }
+  });
+
+  it('accepts official Assemblée amendment URLs for mirror and live lookups and reports bad or Sénat URLs per item', async () => {
+    const mirrorUid = 'AMANR5L17PO838901B3210P1D1N000508';
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO amendments(key,source_id,revision,id,chamber,number,public_text_id,stage,official_url)
+        VALUES ('an-508','fixture','v1','${mirrorUid}','assemblee','I-508 (2ème Rect)','PRJLANR5L17B3210','séance',
+          'https://www.assemblee-nationale.fr/dyn/17/amendements/${mirrorUid}');
+      `);
+    });
+    // Mirror lookup via official URL matches the bare UID directly without HTTP.
+    readSuccess(
+      await runToolContract(getAmendmentTool, {
+        ids: [
+          `https://assemblee-nationale.fr/dyn/17/amendements/${mirrorUid.toLowerCase()}/?q=1#x`,
+        ],
+      }),
+      {
+        items: [expect.objectContaining({ id: mirrorUid, number: 'I-508 (2ème Rect)' })],
+        not_found: [],
+        invalid: [],
+        failures: [],
+      },
+    );
+
+    const uid = 'AMANR5L17PO419610B3561P0D1N000105';
+    const liveUrl = `https://www.assemblee-nationale.fr/dyn/opendata/${uid}.json`;
+    const http = createFetchMock();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 120_000);
+    http.route({
+      match: liveUrl,
+      method: 'GET',
+      respond: () => {
+        vi.setSystemTime(Date.now() + 1000);
+        return Response.json(
+          {
+            uid,
+            legislature: '17',
+            identification: {
+              numeroLong: 'CE105',
+              numeroOrdreDepot: '105',
+              prefixeOrganeExamen: 'CION-ECO',
+              numeroRect: '0',
+            },
+            texteLegislatifRef: 'PRJLANR5L17B3561',
+            signataires: { auteur: { typeAuteur: 'Député', acteurRef: 'PA10' } },
+            corps: { contenuAuteur: { dispositif: '<p>Texte CE105</p>' } },
+          },
+          { headers: { 'last-modified': 'Sun, 06 Dec 2026 00:00:00 GMT' } },
+        );
+      },
+    });
+    http.install();
+    try {
+      const validUrls = [
+        `https://www.assemblee-nationale.fr/dyn/17/amendements/${uid}`,
+        `http://assemblee-nationale.fr/dyn/17/amendements/${uid.toLowerCase()}/?tab=texte#top`,
+        `https://WWW.ASSEMBLEE-NATIONALE.FR/DYN/17/AMENDEMENTS/${uid}`,
+      ];
+      for (const url of validUrls) {
+        const result = await runToolContract(getAmendmentTool, { ids: [url] });
+        const text = readSuccess(result, {
+          items: [expect.objectContaining({ id: uid, number: 'CE105' })],
+          not_found: [],
+          invalid: [],
+          failures: [],
+        });
+        expect(text).toContain(uid);
+      }
+
+      const badUrls = [
+        `https://assemblee-nationale.fr.example.org/dyn/17/amendements/${uid}`,
+        `ftp://www.assemblee-nationale.fr/dyn/17/amendements/${uid}`,
+        `https://user:pass@www.assemblee-nationale.fr/dyn/17/amendements/${uid}`,
+        `https://www.assemblee-nationale.fr:8443/dyn/17/amendements/${uid}`,
+        `https://www.assemblee-nationale.fr/dyn/17/amendements/${uid}.pdf`,
+        'https://www.assemblee-nationale.fr/dyn/17/amendements/2851/CION-SOC/AS2',
+        `https://www.assemblee-nationale.fr/dyn/16/amendements/${uid}`,
+        'https://www.senat.fr/amendements/2025-2026/814/Amdt_3.html',
+        `https://www.senat.fr/dyn/17/amendements/${uid}`,
+      ];
+      readSuccess(await runToolContract(getAmendmentTool, { ids: ['senat:amd:7', ...badUrls] }), {
+        items: [expect.objectContaining({ id: 'senat:amd:7' })],
+        invalid: badUrls.map((id) => ({
+          id,
+          reason: expect.stringContaining('/dyn/<legislature>/amendements/AMANR'),
+        })),
+        not_found: [],
+        failures: [],
+      });
+
+      const overflowUrl = `https://www.assemblee-nationale.fr/dyn/17/amendements/${uid}`;
+      readSuccess(
+        await runToolContract(getAmendmentTool, {
+          ids: [...badUrls, 'bogus', overflowUrl],
+        }),
+        {
+          items: [],
+          invalid: [...badUrls, 'bogus'].map((id) => ({ id, reason: expect.any(String) })),
+          remaining_ids: [overflowUrl],
+          continuation: { tool: 'frparl_get_amendment', args: { ids: [overflowUrl] } },
+        },
+      );
+
+      readError(
+        await runToolContract(getAmendmentTool, { ids: badUrls }),
+        JsonRpcErrorCode.ValidationError,
+        'topic identifiers',
+        'invalid_selector',
+      );
+    } finally {
+      http.restore();
+      vi.useRealTimers();
+    }
+
+    // Linear-time guard on adversarial amendment UIDs and URLs.
+    expect(amendmentId(`AMANR5L17PO${'0'.repeat(50_000)}!`)).toBeUndefined();
+    expect(amendmentId(`AMANR5L17PO1${'N0'.repeat(25_000)}!`)).toBeUndefined();
+    expect(
+      amendmentId(
+        `https://www.assemblee-nationale.fr/dyn/17/amendements/AMANR5L17PO${'0'.repeat(50_000)}`,
+      ),
+    ).toBeUndefined();
+
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'identifiers' }), {
+      items: expect.arrayContaining([
+        {
+          entity: 'amendment',
+          accepted: expect.stringContaining('/dyn/<legislature>/amendements/AMANR'),
+        },
+      ]),
+    });
   });
 
   it('returns measured coverage, counted skips, source dates and nested act codes', async () => {

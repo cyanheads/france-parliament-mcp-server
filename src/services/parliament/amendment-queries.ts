@@ -12,7 +12,11 @@ import { SourceHttpError } from '../mirror/source-files.js';
 import { filterAmendmentGroups } from '../senat/amendment-groups.js';
 import { amendmentVotes } from '../senat/vote-amendment-links.js';
 import { fallenAmendmentLabel, recoverFallenFate } from './amendment-fates.js';
-import { amendmentNumberKey, baseAmendmentNumber } from './amendment-number.js';
+import {
+  amendmentNumberKey,
+  amendmentNumberKeySql,
+  baseAmendmentNumber,
+} from './amendment-number.js';
 import { assembleeAmendmentLookup } from './assemblee-amendment-lookup.js';
 import {
   amendmentId,
@@ -28,12 +32,14 @@ import {
   type Data,
   type DbRow,
   Filters,
+  hasTable,
   page,
   readFamily,
   record,
   records,
   whereIn,
 } from './queries.js';
+import { senatRevisionSql } from './schema.js';
 import type { Chamber } from './source-contract.js';
 import { tokens } from './text.js';
 
@@ -80,6 +86,27 @@ export function searchAmendments(input: AmendmentSearch) {
     const f = new Filters();
     f.fts('amendments', input.query, 'a.rowid');
     f.eq('a.chamber', input.chamber);
+    if (input.chamber !== 'assemblee') {
+      if (hasTable(db, 'superseded_amendments')) {
+        f.add(
+          input.chamber === 'senat'
+            ? 'NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id)'
+            : "(a.chamber<>'senat' OR NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id))",
+        );
+      } else {
+        const rowRev = senatRevisionSql('a');
+        const peerRev = senatRevisionSql('peer');
+        f.add(
+          `(a.chamber<>'senat' OR a.text_id IS NULL OR a.text_id='' OR a.number IS NULL OR trim(a.number)='' OR ${rowRev} IS NULL OR NOT EXISTS (
+            SELECT 1 FROM amendments peer
+            WHERE peer.chamber='senat' AND peer.text_id=a.text_id
+              AND peer.number IS NOT NULL AND trim(peer.number)<>''
+              AND (${amendmentNumberKeySql('peer.number')})=(${amendmentNumberKeySql('a.number')})
+              AND ${peerRev}>${rowRev}
+          ))`,
+        );
+      }
+    }
     f.eq('a.public_text_id', textId);
     f.eq(`(${amendmentNumberKey})`, applied.number);
     f.eq('a.stage', input.stage);

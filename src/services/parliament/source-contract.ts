@@ -113,6 +113,7 @@ export const columns = {
     'official_url',
     'detail',
   ],
+  vote_dossiers: ['vote_id', 'chamber', 'dossier_id', 'vote_link'],
   vote_positions: [
     'vote_id',
     'member_id',

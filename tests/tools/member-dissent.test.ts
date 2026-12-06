@@ -373,4 +373,138 @@ describe('member departures from the group majority', () => {
       { items: [], total: 3, next_offset: null },
     );
   });
+
+  it('excludes Non inscrits (NI) from against_group in both chambers while preserving ordinary records and tallies', async () => {
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO votes(source_id,revision,chamber,id,date,outcome,vote_type) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V10106','2026-11-24','adopted','ordinaire'),
+          ('fixture','v1','senat','scr2026-100','2026-06-10','adopted',NULL),
+          ('fixture','v1','senat','scr2026-101','2026-06-11','adopted',NULL),
+          ('fixture','v1','senat','scr2026-204','2026-11-29','adopted',NULL);
+        INSERT INTO vote_groups(source_id,revision,chamber,vote_id,group_key,group_code,label,majority,provenance,pour,contre,abstention,non_votant) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V10106','PO840056:11','NI','Non inscrit','abstention','published',1,1,4,0),
+          ('fixture','v1','senat','scr2026-100','RTLI','RTLI',NULL,'pour','derived',10,2,0,0),
+          ('fixture','v1','senat','scr2026-101','RTLI','RTLI',NULL,'pour','derived',11,1,0,0),
+          ('fixture','v1','senat','scr2026-204','NI','NI',NULL,'pour','derived',3,0,0,1);
+        INSERT INTO vote_positions(source_id,revision,chamber,vote_id,member_id,position,group_key,group_code,status,detail) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V10106','PA720100','contre','PO840056:11','NI',NULL,NULL),
+          ('fixture','v1','senat','scr2026-100','21070E','contre',NULL,'RTLI','Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2026-101','21070E','abstention',NULL,'RTLI','Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2026-204','21070E','non_votant',NULL,'NI','Sans statut','{"status_code":"0"}');
+      `);
+    });
+
+    const anDissent = await runToolContract(searchVotesTool, {
+      member_id: 'PA720100',
+      against_group: true,
+    });
+    checkPage(anDissent, { items: [], total: 0, next_offset: null });
+
+    checkPage(await runToolContract(searchVotesTool, { member_id: 'PA720100' }), {
+      items: [
+        expect.objectContaining({
+          id: 'VTANR5L17V10106',
+          position: 'contre',
+          group_code: 'NI',
+          group_majority: 'abstention',
+          counted_majority: 'abstention',
+        }),
+      ],
+      total: 1,
+      next_offset: null,
+    });
+
+    checkPage(await runToolContract(getVoteTool, { id: 'VTANR5L17V10106' }), {
+      found: true,
+      vote: {
+        groups: [
+          expect.objectContaining({
+            group_code: 'NI',
+            majority: 'abstention',
+            counted_majority: 'abstention',
+            abstention: 4,
+          }),
+        ],
+      },
+    });
+
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '21070E',
+        against_group: true,
+        from_date: '2026-11-01',
+      }),
+      { items: [], total: 0, next_offset: null },
+    );
+
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '21070E',
+        against_group: true,
+        limit: 1,
+        offset: 0,
+      }),
+      {
+        items: [expect.objectContaining({ id: 'scr2026-101', group_code: 'RTLI' })],
+        total: 2,
+        next_offset: 1,
+      },
+    );
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '21070E',
+        against_group: true,
+        limit: 1,
+        offset: 1,
+      }),
+      {
+        items: [expect.objectContaining({ id: 'scr2026-100', group_code: 'RTLI' })],
+        total: 2,
+        next_offset: null,
+      },
+    );
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '21070E',
+        against_group: true,
+        limit: 1,
+        offset: 2,
+      }),
+      { items: [], total: 2, next_offset: null },
+    );
+
+    checkPage(
+      await runToolContract(searchVotesTool, {
+        member_id: '21070E',
+        from_date: '2026-11-01',
+      }),
+      {
+        items: [
+          expect.objectContaining({
+            id: 'scr2026-204',
+            position: 'non_votant',
+            group_code: 'NI',
+            group_majority: 'pour',
+          }),
+        ],
+        total: 1,
+        next_offset: null,
+      },
+    );
+
+    checkPage(await runToolContract(getVoteTool, { id: 'scr2026-204' }), {
+      found: true,
+      vote: {
+        groups: [
+          expect.objectContaining({
+            group_code: 'NI',
+            majority: 'pour',
+            pour: 3,
+            non_votant: 1,
+          }),
+        ],
+      },
+    });
+  });
 });

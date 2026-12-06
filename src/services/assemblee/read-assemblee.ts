@@ -73,26 +73,27 @@ function voteLookup(input: SourceInput): AssembleeVoteLookup {
       .all()
       .map(({ id }) => id),
   );
-  const dossierByVote = new Map<string, string>();
-  const conflictingVotes = new Set<string>();
+  const dossierIds = new Set(
+    input.db
+      .prepare<{ id: string }>("SELECT id FROM dossiers WHERE chamber='assemblee'")
+      .all()
+      .map(({ id }) => id),
+  );
+  const dossiersByVote = new Map<string, Set<string>>();
   const events = input.db
     .prepare<{ dossier_id: string; detail: string }>(
       `SELECT dossier_id,detail FROM dossier_events WHERE chamber='assemblee' AND json_type(detail,'$.voteRefs')='object'`,
     )
     .all();
   for (const event of events) {
+    if (dossierIds.size && !dossierIds.has(event.dossier_id)) continue;
     const refs = list(object(object(JSON.parse(event.detail)).voteRefs).voteRef);
     for (const ref of refs) {
       const voteId = uid(ref);
-      if (!voteId || conflictingVotes.has(voteId)) continue;
-      const existing = dossierByVote.get(voteId);
-      if (existing && existing !== event.dossier_id) {
-        dossierByVote.delete(voteId);
-        conflictingVotes.add(voteId);
-        input.skip('an_conflicting_dossier_vote_refs');
-      } else {
-        dossierByVote.set(voteId, event.dossier_id);
-      }
+      if (!voteId) continue;
+      const dossiers = dossiersByVote.get(voteId);
+      if (dossiers) dossiers.add(event.dossier_id);
+      else dossiersByVote.set(voteId, new Set([event.dossier_id]));
     }
   }
   type Span = {
@@ -113,7 +114,8 @@ function voteLookup(input: SourceInput): AssembleeVoteLookup {
   return {
     groups,
     memberIds,
-    dossierByVote,
+    dossierIds,
+    dossiersByVote,
     groupAtDate(memberId, voteDate) {
       const ids = new Set(
         groupSpans

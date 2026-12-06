@@ -4,10 +4,18 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readSourceStatus, sqliteOpener, withSnapshot } from '../../src/services/mirror/catalog.js';
+import {
+  readSourceStatus,
+  sourceStatusRows,
+  sqliteOpener,
+  withSnapshot,
+} from '../../src/services/mirror/catalog.js';
+import { buildGeneration } from '../../src/services/mirror/generation.js';
 import { runMirrorCommand } from '../../src/services/mirror/lifecycle.js';
 import { sources } from '../../src/services/mirror/source-files.js';
 import { openWriterCatalog, WriterBusy } from '../../src/services/mirror/writer-catalog.js';
+import { amendmentNumberKey } from '../../src/services/parliament/amendment-number.js';
+import { hasAmendmentSearchIndexes } from '../../src/services/parliament/schema.js';
 import {
   amendment,
   amendmentArchive,
@@ -107,6 +115,26 @@ it('publishes cross-chamber joins and preserves the last good generation between
     expect(
       db.prepare("SELECT dossier_id,vote_link FROM votes WHERE id='VTANR5L17V1'").get(),
     ).toEqual({ dossier_id: 'DLR5L17N17', vote_link: 'acte_vote_ref' });
+    expect(
+      db
+        .prepare(
+          'SELECT chamber,vote_id,dossier_id,vote_link FROM vote_dossiers ORDER BY chamber,vote_id,dossier_id',
+        )
+        .all(),
+    ).toEqual([
+      {
+        chamber: 'assemblee',
+        vote_id: 'VTANR5L17V1',
+        dossier_id: 'DLR5L17N17',
+        vote_link: 'acte_vote_ref',
+      },
+      {
+        chamber: 'senat',
+        vote_id: 'scr2026-1',
+        dossier_id: 'pjl26-017',
+        vote_link: 'date_seance',
+      },
+    ]);
     expect(
       db
         .prepare(
@@ -228,11 +256,94 @@ it('publishes cross-chamber joins and preserves the last good generation between
     old.close();
   }
 
+  // Simulate an un-migrated v2 snapshot (stale base-number index SQL, no superseded_amendments or vote_dossiers table).
+  const v2Path = join(dir, 'generations', `${upgraded.generation}.sqlite`);
+  const v2 = (await sqliteOpener())(v2Path, false);
+  try {
+    v2.exec(`
+      INSERT INTO amendments(key,source_id,revision,id,chamber,number,text_id,public_text_id,stage,filing_date,detail) VALUES
+        ('["assemblee","AMANR5L17PO838901B3210P1D1N000508"]','an-amendements','v1','AMANR5L17PO838901B3210P1D1N000508','assemblee','I-508 (2ème Rect)','PRJLANR5L17B3210','PRJLANR5L17B3210','séance','2026-10-02',NULL),
+        ('["senat","senat:amd:710"]','sn-ameli','v1','senat:amd:710','senat','7','ameli:60','senat:2026:17','séance','2026-10-01','{"num":"7","rev":"0"}');
+      DROP TABLE vote_dossiers;
+      DROP TABLE superseded_amendments;
+      DROP INDEX amendments_by_base_number;
+      DROP INDEX vote_amendments_by_base_number;
+      CREATE INDEX amendments_by_base_number ON amendments((upper(number)),filing_date DESC,id);
+      CREATE INDEX vote_amendments_by_base_number ON vote_amendments((upper(number)),vote_id);
+      DELETE FROM coverage WHERE family='amendments';
+      INSERT INTO coverage SELECT chamber,'amendments',stage,min(filing_date),max(filing_date),count(*) FROM amendments GROUP BY chamber,stage;
+      UPDATE schema_version SET version=2;
+    `);
+    expect(hasAmendmentSearchIndexes(v2)).toBe(false);
+  } finally {
+    v2.close();
+  }
+  await runMirrorCommand('mirror:refresh', signal, dir);
+  const v3Upgraded = await readSourceStatus(dir);
+  expect(v3Upgraded.generation).not.toBe(upgraded.generation);
+  await withSnapshot((db) => {
+    expect(hasAmendmentSearchIndexes(db)).toBe(true);
+    expect(db.prepare('SELECT MAX(version) AS version FROM schema_version').get()).toEqual({
+      version: 3,
+    });
+    expect(
+      db
+        .prepare(
+          'SELECT chamber,vote_id,dossier_id,vote_link FROM vote_dossiers ORDER BY chamber,vote_id,dossier_id',
+        )
+        .all(),
+    ).toEqual([
+      {
+        chamber: 'assemblee',
+        vote_id: 'VTANR5L17V1',
+        dossier_id: 'DLR5L17N17',
+        vote_link: 'acte_vote_ref',
+      },
+      {
+        chamber: 'senat',
+        vote_id: 'scr2026-1',
+        dossier_id: 'pjl26-017',
+        vote_link: 'date_seance',
+      },
+    ]);
+    expect(db.prepare('SELECT id FROM superseded_amendments ORDER BY id').all()).toEqual([
+      { id: 'senat:amd:710' },
+    ]);
+    expect(
+      db
+        .prepare(
+          "SELECT records FROM coverage WHERE chamber='senat' AND family='amendments' AND stage='séance'",
+        )
+        .get(),
+    ).toEqual({ records: 133 });
+    expect(
+      db.prepare(`SELECT id FROM amendments WHERE (${amendmentNumberKey})='I-508'`).all(),
+    ).toEqual([{ id: 'AMANR5L17PO838901B3210P1D1N000508' }]);
+    const plan = db
+      .prepare<{ detail: string }>(
+        `EXPLAIN QUERY PLAN SELECT id FROM amendments WHERE (${amendmentNumberKey})='I-508'`,
+      )
+      .all()
+      .map((row) => row.detail)
+      .join(' ');
+    expect(plan).toContain('amendments_by_base_number');
+    return true;
+  }, dir).then((read) => expect(read).toBe(true));
+  // Old v2 file stays untouched, and a follow-up refresh with no changes is a no-op.
+  const v2Check = (await sqliteOpener())(v2Path, true);
+  try {
+    expect(hasAmendmentSearchIndexes(v2Check)).toBe(false);
+  } finally {
+    v2Check.close();
+  }
+  await runMirrorCommand('mirror:refresh', signal, dir);
+  expect((await readSourceStatus(dir)).generation).toBe(v3Upgraded.generation);
+
   exports['an-amendements'] = Buffer.from('fixture with matching MD5 but invalid ZIP');
   amendmentBuild = '2026-10-04 10:00:00';
   await runMirrorCommand('mirror:refresh', signal, dir);
   const failed = await readSourceStatus(dir);
-  expect(failed.generation).toBe(upgraded.generation);
+  expect(failed.generation).toBe(v3Upgraded.generation);
   expect(source(failed, 'an-amendements')).toMatchObject({
     revision: source(initial, 'an-amendements')?.revision,
     last_error: 'Source could not be imported and validated',
@@ -250,7 +361,18 @@ it('publishes cross-chamber joins and preserves the last good generation between
   await runMirrorCommand('mirror:top-up', signal, dir);
   expect(details).toEqual(['2026-10-05T08:00:00.000Z']);
   const toppedUp = await readSourceStatus(dir);
-  expect(toppedUp.generation).not.toBe(upgraded.generation);
+  expect(toppedUp.generation).not.toBe(v3Upgraded.generation);
+  expect(
+    await withSnapshot(
+      (db) =>
+        db
+          .prepare(
+            "SELECT records FROM coverage WHERE chamber='senat' AND family='amendments' AND stage='séance'",
+          )
+          .get(),
+      dir,
+    ),
+  ).toEqual({ records: 133 });
   expect(
     await withSnapshot(
       (db) =>
@@ -323,4 +445,96 @@ it('fences concurrent writers and releases the lease after cancellation', async 
   expect(await readdir(join(dir, 'downloads'))).toEqual([]);
   const successor = await openWriterCatalog(dir);
   successor.close();
+});
+
+it('rejects vote_dossiers rows with dangling vote or dossier parent keys during verifyStage', async () => {
+  const stageValid = join(dir, 'valid.sqlite');
+  const catalog = await openWriterCatalog(dir);
+  const statuses = sourceStatusRows(catalog.db);
+  catalog.close();
+
+  await buildGeneration({
+    path: stageValid,
+    generation: 'fk-init',
+    copies: [],
+    publications: [],
+    statuses: statuses.map((row) => ({ ...row })),
+    signal,
+    overlayOnly: false,
+  });
+
+  const open = await sqliteOpener();
+  const seed = open(stageValid, false);
+  try {
+    seed.exec(`
+      INSERT INTO dossiers(source_id,revision,chamber,id,title) VALUES
+        ('an-dossiers','v1','assemblee','DLR5L17N52428','PLF 2026'),
+        ('an-dossiers','v1','assemblee','DLR5L17N53597','49.3 partie 1');
+      INSERT INTO votes(source_id,revision,chamber,id,date,dossier_id,vote_link) VALUES
+        ('an-scrutins','v1','assemblee','VTANR5L17V5154','2026-01-23',NULL,'acte_vote_ref');
+      INSERT INTO vote_dossiers(source_id,revision,chamber,vote_id,dossier_id,vote_link) VALUES
+        ('an-scrutins','v1','assemblee','VTANR5L17V5154','DLR5L17N52428','acte_vote_ref'),
+        ('an-scrutins','v1','assemblee','VTANR5L17V5154','DLR5L17N53597','acte_vote_ref');
+      INSERT INTO dossiers_fts(dossiers_fts) VALUES ('rebuild');
+      INSERT INTO votes_fts(votes_fts) VALUES ('rebuild');
+    `);
+  } finally {
+    seed.close();
+  }
+
+  // Valid multi-dossier rows pass verifyStage
+  await buildGeneration({
+    path: stageValid,
+    generation: 'fk-valid',
+    copies: [],
+    publications: [],
+    statuses: statuses.map((row) => ({ ...row })),
+    signal,
+    overlayOnly: true,
+  });
+
+  // Dangling dossier_id fails verifyStage
+  const badDossier = open(stageValid, false);
+  try {
+    badDossier.exec(`
+      INSERT INTO vote_dossiers(source_id,revision,chamber,vote_id,dossier_id,vote_link)
+      VALUES ('an-scrutins','v1','assemblee','VTANR5L17V5154','DLR5L17N99999','acte_vote_ref');
+    `);
+  } finally {
+    badDossier.close();
+  }
+  await expect(
+    buildGeneration({
+      path: stageValid,
+      generation: 'fk-bad-dossier',
+      copies: [],
+      publications: [],
+      statuses: statuses.map((row) => ({ ...row })),
+      signal,
+      overlayOnly: true,
+    }),
+  ).rejects.toThrow('Invalid parent relationship in vote_dossiers');
+
+  // Fix dossier_id, then introduce a dangling vote_id -> also fails verifyStage
+  const badVote = open(stageValid, false);
+  try {
+    badVote.exec(`
+      DELETE FROM vote_dossiers WHERE dossier_id='DLR5L17N99999';
+      INSERT INTO vote_dossiers(source_id,revision,chamber,vote_id,dossier_id,vote_link)
+      VALUES ('an-scrutins','v1','assemblee','VTANR5L17V99999','DLR5L17N52428','acte_vote_ref');
+    `);
+  } finally {
+    badVote.close();
+  }
+  await expect(
+    buildGeneration({
+      path: stageValid,
+      generation: 'fk-bad-vote',
+      copies: [],
+      publications: [],
+      statuses: statuses.map((row) => ({ ...row })),
+      signal,
+      overlayOnly: true,
+    }),
+  ).rejects.toThrow('Invalid parent relationship in vote_dossiers');
 });

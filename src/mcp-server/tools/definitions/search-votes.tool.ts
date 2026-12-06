@@ -34,7 +34,17 @@ const output = pageOutput(
       title: z.string().nullable().describe('Published French title.'),
       outcome: z.string().nullable().describe('Announced result.'),
       vote_type: z.string().nullable().describe('Published vote type where supplied.'),
-      dossier_id: z.string().nullable().describe('Linked legislative dossier ID.'),
+      dossier_id: z
+        .string()
+        .nullable()
+        .describe(
+          'Linked legislative dossier ID when the vote resolves to a single dossier; null when unlinked or linked to multiple dossiers.',
+        ),
+      dossier_ids: z
+        .array(z.string())
+        .describe(
+          'Sorted linked legislative dossier IDs for frparl_get_dossier. Empty when unlinked, one ID for single-dossier votes, or multiple IDs for multi-dossier votes such as Article 49.3 censure motions.',
+        ),
       vote_link: z.string().nullable().describe('Provenance of the dossier link where supplied.'),
       official_url: z.string().nullable().describe('Official roll-call URL.'),
       tallies: z
@@ -121,7 +131,7 @@ export const searchVotesTool = tool('frparl_search_votes', {
       .boolean()
       .optional()
       .describe(
-        'Keep recorded positions differing from the Assemblée counted plurality or the Sénat group majority, excluding institutional non-votes and non-votes by the serving President of the Sénat. Requires member_id.',
+        'Keep recorded positions differing from the Assemblée counted plurality or the Sénat group majority, excluding Non inscrits (NI), institutional non-votes, and non-votes by the serving President of the Sénat. Requires member_id.',
       ),
     outcome: z.enum(['adopted', 'rejected']).optional().describe('Announced result.'),
     type: z.enum(['ordinaire', 'solennel', 'censure']).optional().describe('Assemblée vote type.'),

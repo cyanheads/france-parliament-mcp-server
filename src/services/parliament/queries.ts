@@ -45,6 +45,11 @@ export function whereIn(values: readonly SqlValue[]): string {
   return values.map(() => '?').join(',');
 }
 
+/** Check whether an optional migration table exists on the pinned snapshot. */
+export function hasTable(db: SqliteHandle, name: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+}
+
 export class Filters {
   private readonly conditions: string[] = [];
   readonly args: SqlValue[] = [];

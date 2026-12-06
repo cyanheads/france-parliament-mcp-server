@@ -55,6 +55,16 @@ export function* doslegVotes(input: SourceInput): Generator<SourceBatch> {
     FROM sn_scr v ${sitting} WHERE v.rowid > ? ORDER BY v.rowid LIMIT 500
   `,
   );
+  yield* emit(
+    input,
+    'vote_dossiers',
+    `
+    SELECT v.rowid AS cursor, ${voteKey('v')} AS vote_id,
+      lower(l.signet) AS dossier_id, 'date_seance' AS vote_link
+    FROM sn_scr v ${sitting}
+    WHERE v.rowid > ? AND l.loicod IS NOT NULL ORDER BY v.rowid LIMIT 500
+  `,
+  );
 
   countSkipped(
     input,

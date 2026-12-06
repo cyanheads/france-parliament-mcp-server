@@ -5,6 +5,7 @@
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { organCode } from '../assemblee/normalize-assemblee-member.js';
+import { assembleeVoteCauseLabels } from '../assemblee/normalize-assemblee-vote.js';
 import { readSourceStatus, type SourceStatus, withSnapshot } from '../mirror/catalog.js';
 import { publicationBase, sources } from '../mirror/source-files.js';
 import { recoverFallenFate } from './amendment-fates.js';
@@ -118,25 +119,39 @@ function snapshotItems(
     'SELECT DISTINCT chamber,code,label,detail FROM reference_values WHERE topic=? ORDER BY chamber,code,label',
     topic,
   );
-  return topic === 'amendment_fates'
-    ? items.map((item) =>
-        item.chamber === 'assemblee' ? recoverFallenFate(item, item.code) : item,
-      )
-    : items;
+  if (topic === 'amendment_fates') {
+    return items.map((item) =>
+      item.chamber === 'assemblee' ? recoverFallenFate(item, item.code) : item,
+    );
+  }
+  if (topic === 'vote_codes') {
+    return items.map((item) => {
+      if (
+        item.chamber === 'assemblee' &&
+        typeof item.code === 'string' &&
+        (item.label === item.code || item.label === null)
+      ) {
+        const label = assembleeVoteCauseLabels.get(item.code);
+        if (label) return { ...item, label };
+      }
+      return item;
+    });
+  }
+  return items;
 }
 
 const baselineVoteCodes = [
   ...Object.entries({ '1': 'Pour', '2': 'Contre', '3': 'Abstention', '4': 'Non-votant' }).map(
     ([code, label]) => ({ chamber: 'senat', code, label }),
   ),
-  ...Object.entries({
-    SPO: 'Scrutin public ordinaire',
-    SPS: 'Scrutin public solennel',
-    MOC: 'Motion de censure',
-    PAN: 'Président de l’Assemblée nationale',
-    MG: 'Membre du gouvernement',
-    PSE: 'Président de séance',
-  }).map(([code, label]) => ({ chamber: 'assemblee', code, label })),
+  ...[
+    ...Object.entries({
+      SPO: 'Scrutin public ordinaire',
+      SPS: 'Scrutin public solennel',
+      MOC: 'Motion de censure',
+    }),
+    ...assembleeVoteCauseLabels.entries(),
+  ].map(([code, label]) => ({ chamber: 'assemblee', code, label })),
 ];
 
 export async function listReference(topic: Topic) {

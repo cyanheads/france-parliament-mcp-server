@@ -13,10 +13,14 @@ import { readAssemblee } from '../assemblee/read-assemblee.js';
 import { assembleeAmendmentLookup } from '../parliament/assemblee-amendment-lookup.js';
 import {
   amendmentColumns,
+  backfillVoteDossiers,
   finalizeGeneration,
   initializeAmendmentSearchIndexes,
   initializeSchema,
   insertBatch,
+  rebuildAmendmentBaseNumberIndexes,
+  rebuildSupersededAmendments,
+  refreshAmendmentCoverage,
 } from '../parliament/schema.js';
 import {
   columns,
@@ -123,6 +127,8 @@ function verifyStage(db: SqliteHandle): void {
     ['memberships', 'members', 'member_id', 'id'],
     ['dossier_events', 'dossiers', 'dossier_id', 'id'],
     ['dossier_event_texts', 'dossiers', 'dossier_id', 'id'],
+    ['vote_dossiers', 'votes', 'vote_id', 'id'],
+    ['vote_dossiers', 'dossiers', 'dossier_id', 'id'],
     ['vote_positions', 'votes', 'vote_id', 'id'],
     ['vote_corrections', 'votes', 'vote_id', 'id'],
     ['vote_amendments', 'votes', 'vote_id', 'id'],
@@ -162,7 +168,7 @@ export async function buildGeneration(options: {
       primaryKey: 'key',
       columns: amendmentColumns,
       fts: ['search_text'],
-      version: 2,
+      version: 3,
       migrations: [
         {
           version: 1,
@@ -172,6 +178,15 @@ export async function buildGeneration(options: {
           },
         },
         { version: 2, up: initializeAmendmentSearchIndexes },
+        {
+          version: 3,
+          up(db) {
+            rebuildAmendmentBaseNumberIndexes(db);
+            rebuildSupersededAmendments(db);
+            refreshAmendmentCoverage(db);
+            backfillVoteDossiers(db);
+          },
+        },
       ],
     }),
     syncLeaseTtlMs: 30 * 60 * 1000,
@@ -232,9 +247,7 @@ export async function buildGeneration(options: {
     await mirror.runSync({ mode: overlayOnly ? 'refresh' : 'init', signal });
     signal.throwIfAborted();
     const db = await mirror.raw();
-    if (overlayOnly)
-      db.exec(`DELETE FROM coverage WHERE family='amendments';
-      INSERT INTO coverage SELECT chamber,'amendments',stage,min(filing_date),max(filing_date),count(*) FROM amendments GROUP BY chamber,stage;`);
+    if (overlayOnly) refreshAmendmentCoverage(db);
     else finalizeGeneration(db);
     const feed = statuses.find((source) => source.source_id === 'an-publication');
     if (!feed) throw new Error('Missing status for the Assemblée publication feed');

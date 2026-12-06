@@ -24,11 +24,19 @@ import {
 import { addReference } from './normalize-assemblee-dossier.js';
 
 export interface AssembleeVoteLookup {
-  dossierByVote: ReadonlyMap<string, string>;
+  dossierIds: ReadonlySet<string>;
+  dossiersByVote: ReadonlyMap<string, ReadonlySet<string>>;
   groupAtDate(memberId: string, date: string): string | null;
   groups: ReadonlyMap<string, { code: string; label: string | null }>;
   memberIds: ReadonlySet<string>;
 }
+
+/** Published Assemblée causePositionVote labels not carried inline on scrutin rows. */
+export const assembleeVoteCauseLabels: ReadonlyMap<string, string> = new Map([
+  ['PAN', 'Président de l’Assemblée nationale'],
+  ['MG', 'Membre du gouvernement'],
+  ['PSE', 'Président de séance'],
+]);
 
 const voteTypes = new Map([
   ['SPO', 'ordinaire'],
@@ -62,7 +70,32 @@ export function normalizeAssembleeVote(
   const typeCode = string(type.codeTypeVote);
   const outcome = string(object(scrutin.sort).code)?.toLowerCase();
   const dossierRef = uid(object(object(scrutin.objet).dossierLegislatif).dossierRef);
-  const dossierId = dossierRef ?? lookup.dossierByVote.get(id) ?? null;
+  const validDossierRef =
+    dossierRef && (lookup.dossierIds.size === 0 || lookup.dossierIds.has(dossierRef))
+      ? dossierRef
+      : null;
+  if (dossierRef && !validDossierRef) source.skip('an_orphan_vote_dossier_ref');
+  const dossierLinks = new Map<string, string>();
+  for (const linkedId of lookup.dossiersByVote.get(id) ?? []) {
+    dossierLinks.set(linkedId, 'acte_vote_ref');
+  }
+  if (validDossierRef) dossierLinks.set(validDossierRef, 'dossier_ref');
+  const sortedLinks = [...dossierLinks.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const singleLink = sortedLinks.length === 1 ? sortedLinks[0] : undefined;
+  const dossierId = singleLink ? singleLink[0] : null;
+  const voteLink = singleLink
+    ? singleLink[1]
+    : sortedLinks.length > 1
+      ? validDossierRef
+        ? 'dossier_ref'
+        : 'acte_vote_ref'
+      : null;
+  const voteDossiers: SourceRow<'vote_dossiers'>[] = sortedLinks.map(([linkedId, link]) => ({
+    vote_id: id,
+    chamber,
+    dossier_id: linkedId,
+    vote_link: link,
+  }));
   const summary = object(scrutin.syntheseVote);
   const tally = object(summary.decompte);
   const { ventilationVotes, miseAuPoint, ...metadata } = scrutin;
@@ -76,7 +109,7 @@ export function normalizeAssembleeVote(
       outcome: outcome === 'adopté' ? 'adopted' : outcome === 'rejeté' ? 'rejected' : null,
       vote_type: voteTypes.get(typeCode ?? '') ?? null,
       dossier_id: dossierId,
-      vote_link: dossierRef ? 'dossier_ref' : dossierId ? 'acte_vote_ref' : null,
+      vote_link: voteLink,
       official_url:
         legislature && number ? `${assembly}/dyn/${legislature}/scrutins/${number}` : null,
       detail: JSON.stringify({
@@ -93,7 +126,7 @@ export function normalizeAssembleeVote(
       }),
     },
   ]);
-  if (!dossierId) source.skip('an_vote_without_dossier');
+  if (sortedLinks.length === 0) source.skip('an_vote_without_dossier');
   addReference(references, 'vote_codes', typeCode, string(type.libelleTypeVote));
   const voteGroups: SourceRow<'vote_groups'>[] = [];
   const votePositions: SourceRow<'vote_positions'>[] = [];
@@ -132,7 +165,12 @@ export function normalizeAssembleeVote(
         if (lookup.memberIds.size && !lookup.memberIds.has(memberId))
           source.skip('an_orphan_vote_position');
         const cause = string(voter.causePositionVote);
-        addReference(references, 'vote_codes', cause, cause);
+        addReference(
+          references,
+          'vote_codes',
+          cause,
+          cause ? (assembleeVoteCauseLabels.get(cause) ?? cause) : null,
+        );
         votePositions.push({
           vote_id: id,
           member_id: memberId,
@@ -149,34 +187,69 @@ export function normalizeAssembleeVote(
     }
   }
   const corrections: SourceRow<'vote_corrections'>[] = [];
+  const pushCorrection = (detail: AnObject) => {
+    corrections.push({
+      vote_id: id,
+      chamber,
+      ordinal: corrections.length,
+      detail: JSON.stringify(detail),
+    });
+  };
+  const pushVoterCorrections = (
+    voters: unknown[],
+    sourcePosition: string,
+    position: string | null,
+  ) => {
+    for (const voter of voters) {
+      pushCorrection({
+        ...object(voter),
+        source_position: sourcePosition,
+        position,
+      });
+    }
+  };
   for (const [kind, containers] of Object.entries(object(miseAuPoint))) {
     for (const container of list(containers).map(object)) {
+      if (kind === 'dysfonctionnement') {
+        const unexpected: AnObject = {};
+        for (const [subKind, subValue] of Object.entries(container)) {
+          const position = positions.get(subKind);
+          if (position) {
+            for (const entry of list(subValue)) {
+              const subContainer = object(entry);
+              const voters = list(subContainer.votant);
+              if (voters.length) {
+                pushVoterCorrections(voters, `${kind}.${subKind}`, position);
+              } else if (
+                typeof entry !== 'object' ||
+                Object.values(subContainer).some((value) => value !== null)
+              ) {
+                unexpected[subKind] = subValue;
+              }
+            }
+          } else if (
+            subValue != null &&
+            (typeof subValue !== 'object' ||
+              Array.isArray(subValue) ||
+              Object.keys(object(subValue)).length > 0)
+          ) {
+            unexpected[subKind] = subValue;
+          }
+        }
+        if (Object.keys(unexpected).length) pushCorrection({ [kind]: unexpected });
+        continue;
+      }
       const voters = list(container.votant);
       if (voters.length) {
-        for (const voter of voters) {
-          corrections.push({
-            vote_id: id,
-            chamber,
-            ordinal: corrections.length,
-            detail: JSON.stringify({
-              ...object(voter),
-              source_position: kind,
-              position: positions.get(kind) ?? null,
-            }),
-          });
-        }
+        pushVoterCorrections(voters, kind, positions.get(kind) ?? null);
       } else if (Object.values(container).some((value) => value !== null)) {
-        corrections.push({
-          vote_id: id,
-          chamber,
-          ordinal: corrections.length,
-          detail: JSON.stringify({ [kind]: container }),
-        });
+        pushCorrection({ [kind]: container });
       }
     }
   }
   return [
     votes,
+    ...(voteDossiers.length ? [batch(source, 'vote_dossiers', voteDossiers)] : []),
     ...(voteGroups.length ? [batch(source, 'vote_groups', voteGroups)] : []),
     ...(votePositions.length ? [batch(source, 'vote_positions', votePositions)] : []),
     ...(corrections.length ? [batch(source, 'vote_corrections', corrections)] : []),

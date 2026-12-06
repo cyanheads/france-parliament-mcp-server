@@ -170,6 +170,11 @@ export function toolSnapshot(published = true, publishedAt = '2026-12-03T00:00:0
           outcome: 'adopted',
           vote_type: 'ordinaire',
         });
+        insert('vote_dossiers', {
+          vote_id: `VTANR5L17V${number}`,
+          chamber: 'assemblee',
+          dossier_id: 'DLR5L17N10',
+        });
       }
       insert('votes', {
         id: 'scr2024-7',
@@ -181,6 +186,11 @@ export function toolSnapshot(published = true, publishedAt = '2026-12-03T00:00:0
         outcome: 'rejected',
         official_url: voteUrl,
         detail: '{"tallies":{"pour":1,"contre":2}}',
+      });
+      insert('vote_dossiers', {
+        vote_id: 'scr2024-7',
+        chamber: 'senat',
+        dossier_id: 'pjl24-100',
       });
       insert('vote_positions', {
         vote_id: 'VTANR5L17V25',

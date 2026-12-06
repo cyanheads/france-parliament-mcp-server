@@ -5,7 +5,15 @@
 import { isCanonicalProcedure } from '../assemblee/normalize-assemblee-dossier.js';
 import type { DossierActivity } from './dossier-activity.js';
 import { dossierId, invalid, linkedIds } from './identifiers.js';
-import { type Data, Filters, page, readDossierFamily, records, whereIn } from './queries.js';
+import {
+  type Data,
+  Filters,
+  hasTable,
+  page,
+  readDossierFamily,
+  records,
+  whereIn,
+} from './queries.js';
 import { tokens } from './text.js';
 
 interface DossierSearch {
@@ -38,7 +46,7 @@ SELECT d.id,d.chamber,d.title,d.origin,d.procedure,d.official_url,
   coalesce(b.link_source,'none') link_source,
   coalesce(CASE WHEN d.state='promulgated' THEN d.promulgation_date END,CASE WHEN s.state='promulgated' THEN s.promulgation_date END) promulgation_date,
   coalesce(d.jo_number,s.jo_number) jo_number,
-  CASE WHEN d.state='promulgated' OR s.state='promulgated' THEN 'promulgated' WHEN s.state='adopted' THEN 'adopted' ELSE coalesce(d.state,s.state) END state,
+  CASE WHEN d.state='promulgated' OR s.state='promulgated' THEN 'promulgated' WHEN s.state='adopted' THEN 'adopted' WHEN d.state='rejected' AND s.state='in_progress' THEN 'in_progress' ELSE coalesce(d.state,s.state) END state,
   CASE WHEN coalesce(s.act_date,'')>coalesce(d.act_date,'') THEN s.act_date ELSE d.act_date END last_date,
   CASE WHEN coalesce(s.act_date,'')>coalesce(d.act_date,'') THEN s.act_stage ELSE d.act_stage END last_stage,
   CASE WHEN d.next_date IS NULL OR s.next_date<d.next_date THEN s.next_date ELSE d.next_date END next_date,
@@ -158,7 +166,13 @@ export function getDossier(value: string, sections: readonly DossierSection[] = 
     if (selected.has('texts'))
       dossier.texts = records(
         db,
-        `SELECT id,chamber,dossier_id,public_id,number,date,title,official_url FROM texts WHERE dossier_id IN (${list}) ORDER BY date,id`,
+        `SELECT id,chamber,dossier_id,public_id,number,date,title,official_url FROM texts WHERE dossier_id IN (${list})
+         UNION
+         SELECT t.id,t.chamber,t.dossier_id,t.public_id,t.number,t.date,t.title,t.official_url
+         FROM dossier_event_texts e JOIN texts t ON t.chamber=e.chamber AND t.id=e.text_id
+         WHERE e.dossier_id IN (${list})
+         ORDER BY date,id`,
+        ...ids,
         ...ids,
       );
     if (selected.has('event_texts'))
@@ -169,7 +183,14 @@ export function getDossier(value: string, sections: readonly DossierSection[] = 
       );
     if (selected.has('votes')) {
       const f = new Filters();
-      f.add(`dossier_id IN (${list})`, ...ids);
+      if (hasTable(db, 'vote_dossiers')) {
+        f.add(
+          `(chamber,id) IN (SELECT chamber,vote_id FROM vote_dossiers WHERE dossier_id IN (${list}))`,
+          ...ids,
+        );
+      } else {
+        f.add(`dossier_id IN (${list})`, ...ids);
+      }
       const votes = page(
         db,
         'id,chamber,date,title,outcome,vote_link,official_url',

@@ -1,6 +1,6 @@
 /** @fileoverview Resolve verified AMELI and roster group codes against dated filing labels. */
 import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
-import { type Filters, whereIn } from '../parliament/queries.js';
+import { type Filters, hasTable, whereIn } from '../parliament/queries.js';
 import type { Chamber } from '../parliament/source-contract.js';
 
 // Candidate pairs from the published AMELI and ODSEN groups. Codes can be reused,
@@ -77,6 +77,29 @@ export function rebuildAmendmentGroupSpans(db: SqliteHandle): void {
   }
 }
 
+/** Resolve a Sénat AMELI alias code to its roster group code when verified on the given date. */
+export function resolveSenatGroupAlias(
+  db: SqliteHandle,
+  input: string,
+  onDate: string | null,
+): string | null {
+  if (!onDate) return null;
+  const key = input.trim().toUpperCase();
+  const pair = codePairs.find(([, ameli]) => ameli === key);
+  if (!pair) return null;
+  const [rosterCode] = pair;
+  if (hasTable(db, 'amendment_group_spans')) {
+    return db
+      .prepare('SELECT 1 FROM amendment_group_spans WHERE code=? AND start<=? AND ?<end LIMIT 1')
+      .get(rosterCode, onDate, onDate)
+      ? rosterCode
+      : null;
+  }
+  return deriveGroupSpans(db, rosterCode).some((span) => onDate >= span.start && onDate < span.end)
+    ? rosterCode
+    : null;
+}
+
 /** Preserve exact codes across chambers and match verified Sénat aliases before pagination. */
 export function filterAmendmentGroups(
   db: SqliteHandle,
@@ -108,10 +131,7 @@ export function filterAmendmentGroups(
     filters.add(exactClause, ...exact);
     return false;
   }
-  const indexed = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='amendment_group_spans'")
-    .get();
-  if (indexed) {
+  if (hasTable(db, 'amendment_group_spans')) {
     // Unary + removes the span column's affinity so SQLite can constrain the indexed label expression.
     filters.add(
       `(${exactClause} OR a.rowid IN (

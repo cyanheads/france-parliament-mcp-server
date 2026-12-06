@@ -160,6 +160,9 @@ export function normalizeAssembleeDossier(
     if (type === 'ConclusionEtapeCC_Type') citations.constitutional_decisions.push(detail);
     if (!deposit && type === 'DepotInitiative_Type') deposit = act;
     if (type === 'RetraitInitiative_Type') withdrawn = true;
+    // Clear prior rejections in act order when the bill enters a later reading or CMP.
+    if (type === 'DepotInitiativeNavette_Type' || type === 'RenvoiCMP_Type')
+      latestDecision = undefined;
     const conclusion = string(object(act.statutConclusion).fam_code);
     if (type === 'Decision_Type' && code && conclusion && adoptedCodes.has(conclusion)) {
       if (
