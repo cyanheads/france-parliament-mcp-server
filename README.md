@@ -52,7 +52,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 ### `frparl_search_members` <sub>tool</sub>
 
 - French `query` words plus `chamber`, `status` (`current` / `former`), `group`, `department`, and `committee` filters; 25 rows per page by default, up to 100, continued via `next_offset`
-- Sénat `department` accepts constituency names and INSEE department or territory codes, including `2A` and `971`. Election code `99` selects senators representing French citizens abroad. Their geographic `department_code` is null.
+- `department` accepts French department or Sénat constituency names and INSEE department or territory codes, including `2A` and `971`; single-digit codes `1`–`9` are zero-padded to `01`–`09`, and `99` or `099` selects members representing French citizens abroad in both chambers (Assemblée rows keep `department_code: "099"`, Sénat rows keep `null`).
 - Rows carry the `id` for `frparl_get_member`, `other_id` when the chambers publish a link to the same person, and the current or last known group and constituency
 
 ---
@@ -82,23 +82,24 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 ### `frparl_search_votes` <sub>tool</sub>
 
-- `query`, `chamber`, `dossier_id`, `member_id`, `outcome` (`adopted` / `rejected`), and `from_date` / `to_date`; `type` (`ordinaire`, `solennel`, `censure`) applies to the Assemblée and `amendment_number` to the Sénat; 25 rows per page by default, up to 100
-- With `member_id`, rows add the member's `position`, `group_code`, `group_majority`, and `majority_provenance`; the `position` (`pour`, `contre`, `abstention`, or `non_votant`) and `against_group` filters require `member_id`, and `against_group` compares Assemblée positions to `counted_majority` (the unique plurality of the original pour, contre and abstention counts) and Sénat positions to the derived group majority, excluding non-votes explicitly attributed to parliamentary or government office and non-votes by the serving President of the Sénat. Member rows include the published Assemblée `cause` or Sénat `status`
+- `query`, `chamber`, `dossier_id`, `member_id`, `outcome` (`adopted` / `rejected`), and `from_date` / `to_date`; `type` (`ordinaire`, `solennel`, `censure`) applies to the Assemblée and `amendment_number` to the Sénat; 25 rows per page by default, up to 100. Multi-dossier votes (such as Article 49.3 censure motions) match any linked `dossier_id` and return all linked IDs in `dossier_ids` with `dossier_id: null`
+- With `member_id`, rows add the member's `position`, `group_code`, `group_majority`, and `majority_provenance`; the `position` (`pour`, `contre`, `abstention`, or `non_votant`) and `against_group` filters require `member_id`, and `against_group` compares Assemblée positions to `counted_majority` (the unique plurality of the original pour, contre and abstention counts) and Sénat positions to the derived group majority, excluding Non inscrits (`NI`) in both chambers, non-votes explicitly attributed to parliamentary or government office, and non-votes by the serving President of the Sénat. Member rows include the published Assemblée `cause` or Sénat `status`
 
 ---
 
 ### `frparl_get_vote` <sub>tool</sub>
 
 - One `id` (an Assemblée `VTANR…` UID, `scrYYYY-N`, or an official roll-call URL from either chamber), or the Sénat `session` and `number`
-- Official tallies, group breakdowns, corrections, and linked amendments; Sénat group totals are derived from dated group memberships
-- Named positions page separately: `positions_limit` defaults to 25, up to 600, with `offset` / `next_offset` and `position` / `group` filters
+- Official tallies, linked `dossier_ids`, group breakdowns (with coalesced Sénat roster labels), corrections, and linked amendments; Sénat group totals are derived from dated group memberships
+- Named positions page separately: `positions_limit` defaults to 25, up to 600, with `offset` / `next_offset` and `position` / `group` filters (`group` also matches verified Sénat AMELI aliases on the vote date and dated Assemblée group codes/labels on anonymous `PO0` votes)
 
 ---
 
 ### `frparl_search_amendments` <sub>tool</sub>
 
 - `query` over the amendment text plus `chamber`, a text (`text_id`, or Sénat `session` with `text_number`), `dossier_id`, `author_id` (cosigners match too), `group`, `article`, `stage` (`commission` or `séance`, also accepted as `seance`), `fate` (`adopted`, `rejected`, `withdrawn`, `not_moved`, `inadmissible`, or `fell`), and filing `from_date` / `to_date`
-- Use `number` for an exact published number within a dossier or text. A base number and its rectified spelling find the same filings. Prefixes such as `II-` and `COM-` matter. The Sénat vote filter `amendment_number` also accepts rectified spellings.
+- Use `number` for an exact published number within a dossier or text. A base number and its rectified spellings (including Assemblée ordinal forms such as `(2ème Rect)` / `(2e rect.)` and Sénat `rectifié` / `rect.` forms) find the same filings. Prefixes such as `II-` and `COM-` matter. The Sénat vote filter `amendment_number` also accepts rectified spellings.
+- Superseded Sénat rectification versions are excluded from search results and coverage counts so only the latest revision per filing counts; older revision IDs remain readable in `frparl_get_amendment`.
 - Sénat `group` accepts the published amendment code or a matching roster code. Result rows keep the amendment source’s code.
 - On an older mirror, include `text_id` or `dossier_id` when looking up a number. An unscoped number search scans the archive until the next mirror publication adds the number index.
 - `fell` selects amendments marked `Tombé`. Pending and unclassified outcomes, including the Sénat’s `Satisfait ou sans objet`, retain a null `fate`. Rows carry both `fate` and `raw_fate`. Pages default to 25 rows, up to 100
@@ -108,7 +109,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 ### `frparl_get_amendment` <sub>tool</sub>
 
-- `ids` in request order, as Assemblée `AMANR…` UIDs or `senat:amd:<number>`; the first ten are resolved, and the rest come back in `remaining_ids` with a ready `continuation`
+- `ids` in request order, as Assemblée `AMANR…` UIDs, official Assemblée amendment URLs (`/dyn/<legislature>/amendements/AMANR…`), or `senat:amd:<number>` (Sénat amendment URLs stay unsupported because one URL can span multiple revisions or texts); the first ten are resolved, and the rest come back in `remaining_ids` with a ready `continuation`
 - Malformed strings appear in `invalid` with the accepted forms. A request containing only malformed IDs returns `invalid_selector`.
 - An Assemblée ID missing from the mirror is fetched live from the Assemblée open-data feed; `not_found` lists confirmed misses, and `failures` lists IDs whose live lookup could not finish (`live_amendment_unavailable`), which can be retried
 
