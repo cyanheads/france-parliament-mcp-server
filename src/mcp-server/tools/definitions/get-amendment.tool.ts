@@ -31,7 +31,7 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
       .array(z.string().trim())
       .min(1)
       .describe(
-        'Assemblée AMANR UIDs or senat:amd:<number> IDs from frparl_search_amendments, in desired order. Extra IDs are returned for a following call.',
+        'Assemblée AMANR UIDs, official Assemblée amendment URLs (/dyn/<legislature>/amendements/AMANR…), or senat:amd:<number> IDs from frparl_search_amendments, in desired order. Extra IDs are returned for a following call.',
       ),
   }),
   output: z.object({

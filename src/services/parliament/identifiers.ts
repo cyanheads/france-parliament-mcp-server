@@ -11,7 +11,7 @@ export const identifierGuide = {
   dossier: 'Assemblée DLR UID, Sénat dossier signet, or official dossier URL from either chamber.',
   vote: 'Assemblée VTANR UID, scrYYYY-N, or official roll-call URL (Assemblée /dyn/<legislature>/scrutins/<number>, Sénat /scrutin-public/YYYY/scrYYYY-N.html).',
   amendment:
-    'Assemblée AMANR UID or senat:amd:<numeric amendment ID>. Filed amendment numbers alone repeat.',
+    'Assemblée AMANR UID, official Assemblée amendment URL (/dyn/<legislature>/amendements/AMANR…), or senat:amd:<numeric amendment ID>. Filed amendment numbers and Sénat amendment URLs alone are ambiguous.',
   text: 'Assemblée document UID or senat:YYYY:<text number>, with YYYY the start of the deposit session.',
 };
 
@@ -32,7 +32,7 @@ export function invalidIdentifier(field: string, message: string): never {
   );
 }
 
-function officialUrl(s: string, field: string): URL | undefined {
+function parseOfficialUrl(s: string): URL | undefined {
   if (!s.includes('://')) return undefined;
   const url = URL.parse(s);
   if (
@@ -43,8 +43,28 @@ function officialUrl(s: string, field: string): URL | undefined {
     url.port ||
     !/^(?:www\.)?(?:assemblee-nationale|senat)\.fr$/i.test(url.hostname)
   )
-    invalidIdentifier(field, 'Use an official Assemblée nationale or Sénat URL.');
+    return undefined;
   return url;
+}
+
+function officialUrl(s: string, field: string): URL | undefined {
+  if (!s.includes('://')) return undefined;
+  const url = parseOfficialUrl(s);
+  if (!url) invalidIdentifier(field, 'Use an official Assemblée nationale or Sénat URL.');
+  return url;
+}
+
+function parseAssembleeAmendmentUid(
+  value: string,
+): { id: string; legislature: string } | undefined {
+  const upper = value.toUpperCase();
+  if (!/^[A-Z0-9]+$/.test(upper)) return undefined;
+  const prefix = /^AMANR\d+L(\d+)PO(\d+)/.exec(upper);
+  const tail = /N\d+$/.exec(upper);
+  if (!prefix?.[1] || !prefix[2] || !tail) return undefined;
+  if (tail.index < prefix[0].length || (tail.index === prefix[0].length && prefix[2].length < 2))
+    return undefined;
+  return { id: upper, legislature: prefix[1] };
 }
 const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
 
@@ -87,9 +107,15 @@ export function voteId(value: string): string {
 }
 
 export function amendmentId(value: string): string | undefined {
-  if (/^AMANR\d+L\d+PO\d+[A-Z0-9]+N\d+$/i.test(value)) return value.toUpperCase();
+  const bare = parseAssembleeAmendmentUid(value);
+  if (bare) return bare.id;
   if (/^senat:amd:\d+$/i.test(value)) return value.toLowerCase();
-  return undefined;
+  const url = parseOfficialUrl(value);
+  if (!url?.hostname.endsWith('assemblee-nationale.fr')) return undefined;
+  const match = /^\/dyn\/(\d+)\/amendements\/([^/]+)\/?$/i.exec(url.pathname);
+  if (!match?.[1] || !match[2]) return undefined;
+  const parsed = parseAssembleeAmendmentUid(match[2]);
+  return parsed && parsed.legislature === match[1] ? parsed.id : undefined;
 }
 
 export function dossierId(db: SqliteHandle, value: string): string {
