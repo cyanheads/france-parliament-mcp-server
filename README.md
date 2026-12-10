@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.2.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/france-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/france-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/france-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.2.4-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/france-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/france-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/france-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -61,6 +61,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 - One `id`: an Assemblée `PA…` ID, a Sénat matricule, or an official member profile URL from either chamber
 - A well-formed unknown ID returns `found: false`; otherwise identity records for one or both chambers, dated mandates, group and committee memberships, and `recorded_positions` counts by chamber
+- Use `sections` to request any of `identities`, `mandates`, `memberships`, and `recorded_positions`. Omit it for all four, or pass `[]` to check the ID alone.
 
 ---
 
@@ -84,6 +85,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 - `query`, `chamber`, `dossier_id`, `member_id`, `outcome` (`adopted` / `rejected`), and `from_date` / `to_date`; `type` (`ordinaire`, `solennel`, `censure`) applies to the Assemblée and `amendment_number` to the Sénat; 25 rows per page by default, up to 100. Multi-dossier votes (such as Article 49.3 censure motions) match any linked `dossier_id` and return all linked IDs in `dossier_ids` with `dossier_id: null`
 - With `member_id`, rows add the member's `position`, `group_code`, `group_majority`, and `majority_provenance`; the `position` (`pour`, `contre`, `abstention`, or `non_votant`) and `against_group` filters require `member_id`, and `against_group` compares Assemblée positions to `counted_majority` (the unique plurality of the original pour, contre and abstention counts) and Sénat positions to the derived group majority, excluding Non inscrits (`NI`) in both chambers, non-votes explicitly attributed to parliamentary or government office, and non-votes by the serving President of the Sénat. Member rows include the published Assemblée `cause` or Sénat `status`
+- Set `include_groups: true` to return a compact group breakdown for each roll call on the page. Groups retain their recorded tallies, majority and provenance. Assemblée groups also carry the majority calculated from the counts.
 
 ---
 
@@ -91,6 +93,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 - One `id` (an Assemblée `VTANR…` UID, `scrYYYY-N`, or an official roll-call URL from either chamber), or the Sénat `session` and `number`
 - Official tallies, linked `dossier_ids`, group breakdowns (with coalesced Sénat roster labels), corrections, and linked amendments; Sénat group totals are derived from dated group memberships
+- Set `against_group: true` to page through named positions that differ from a known group majority. It uses the same exclusions as member dissent searches and combines with `group` and `position` before counting.
 - Named positions page separately: `positions_limit` defaults to 25, up to 600, with `offset` / `next_offset` and `position` / `group` filters (`group` also matches verified Sénat AMELI aliases on the vote date and dated Assemblée group codes/labels on anonymous `PO0` votes)
 
 ---
@@ -99,8 +102,9 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 - `query` over the amendment text plus `chamber`, a text (`text_id`, or Sénat `session` with `text_number`), `dossier_id`, `author_id` (cosigners match too), `group`, `article`, `stage` (`commission` or `séance`, also accepted as `seance`), `fate` (`adopted`, `rejected`, `withdrawn`, `not_moved`, `inadmissible`, or `fell`), and filing `from_date` / `to_date`
 - Use `number` for an exact published number within a dossier or text. A base number and its rectified spellings (including Assemblée ordinal forms such as `(2ème Rect)` / `(2e rect.)` and Sénat `rectifié` / `rect.` forms) find the same filings. Prefixes such as `II-` and `COM-` matter. The Sénat vote filter `amendment_number` also accepts rectified spellings.
-- Superseded Sénat rectification versions are excluded from search results and coverage counts so only the latest revision per filing counts; older revision IDs remain readable in `frparl_get_amendment`.
-- Sénat `group` accepts the published amendment code or a matching roster code. Result rows keep the amendment source’s code.
+- Search and coverage exclude superseded Sénat revisions on schema v3 and later. Pre-v3 snapshots include historical filings and return an upgrade notice on searches that can include Sénat rows. Older revision IDs remain readable in `frparl_get_amendment`.
+- Sénat `group` accepts a published amendment code or a roster code supported by the filing label and date. Rows keep the published code. Pre-v4 snapshots recognize documented aliases. The next mirror refresh checks additional spellings against the dated roster.
+- Request `facets` for counts by `chamber`, `stage`, `group_code`, `article`, or `fate`. Each breakdown covers every match, even when the page is empty. Missing values count under `null`. The group breakdown uses verified Sénat roster codes where available and combines equal codes across chambers. A literal group filter can also match filings counted under a verified alias.
 - On an older mirror, include `text_id` or `dossier_id` when looking up a number. An unscoped number search scans the archive until the next mirror publication adds the number index.
 - `fell` selects amendments marked `Tombé`. Pending and unclassified outcomes, including the Sénat’s `Satisfait ou sans objet`, retain a null `fate`. Rows carry both `fate` and `raw_fate`. Pages default to 25 rows, up to 100
 - `include_text` adds the full `dispositif` and `expose` to each row and lowers the page to 10 by default, up to 25
@@ -111,6 +115,7 @@ The `chamber` filter accepts `assemblee` or `senat`. For paginated searches, pas
 
 - `ids` in request order, as Assemblée `AMANR…` UIDs, official Assemblée amendment URLs (`/dyn/<legislature>/amendements/AMANR…`), or `senat:amd:<number>` (Sénat amendment URLs stay unsupported because one URL can span multiple revisions or texts); the first ten are resolved, and the rest come back in `remaining_ids` with a ready `continuation`
 - Malformed strings appear in `invalid` with the accepted forms. A request containing only malformed IDs returns `invalid_selector`.
+- A superseded Sénat filing carries `superseded: true` and, when the latest revision is unique, its ID in `superseded_by`. Both amendment tools preserve the published HTML markup and decode character references in the proposed wording and rationale where the text retains its meaning.
 - An Assemblée ID missing from the mirror is fetched live from the Assemblée open-data feed; `not_found` lists confirmed misses, and `failures` lists IDs whose live lookup could not finish (`live_amendment_unavailable`), which can be retried
 
 ---

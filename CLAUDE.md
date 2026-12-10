@@ -1,7 +1,7 @@
 # Developer Protocol
 
 **Server:** @cyanheads/france-parliament-mcp-server
-**Version:** 0.2.3
+**Version:** 0.2.4
 **Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
@@ -61,7 +61,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { identifierGuide } from '../../../services/parliament/identifiers.js';
-import { getMember } from '../../../services/parliament/member-queries.js';
+import { getMember, memberSections } from '../../../services/parliament/member-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
 export const getMemberTool = tool('frparl_get_member', {
@@ -80,6 +80,9 @@ export const getMemberTool = tool('frparl_get_member', {
     id: z.string().trim().min(1).describe(
       `${identifierGuide.member} Find IDs with frparl_search_members.`,
     ),
+    sections: z.array(z.enum(memberSections)).optional().describe(
+      'Member sections to return. Omit for all sections or pass an empty list for only the resolved ID.',
+    ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the identifier resolved.'),
@@ -95,8 +98,8 @@ export const getMemberTool = tool('frparl_get_member', {
   }),
   enrichment: { notice: z.string().nullable().describe('Recovery guidance for an unknown ID.') },
 
-  async handler({ id }, ctx) {
-    const result = await getMember(id);
+  async handler({ id, sections }, ctx) {
+    const result = await getMember(id, sections);
     ctx.enrich({ notice: result.found ? null : 'Use frparl_search_members to find a matching ID.' });
     return result;
   },

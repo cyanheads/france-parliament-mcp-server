@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-06 13:54:04
+Generated on: 2026-12-10 08:52:13
 
 ```text
 france-parliament-mcp-server/
@@ -171,9 +171,12 @@ france-parliament-mcp-server/
 │   │   │   ├── source-files.ts
 │   │   │   └── writer-catalog.ts
 │   │   ├── parliament/
+│   │   │   ├── amendment-facets.ts
 │   │   │   ├── amendment-fates.ts
 │   │   │   ├── amendment-number.ts
 │   │   │   ├── amendment-queries.ts
+│   │   │   ├── amendment-supersession.ts
+│   │   │   ├── amendment-text.ts
 │   │   │   ├── archives.ts
 │   │   │   ├── assemblee-amendment-lookup.ts
 │   │   │   ├── dossier-activity.ts
@@ -221,6 +224,7 @@ france-parliament-mcp-server/
 │   ├── mirror/
 │   │   └── data-dir.test.ts
 │   └── tools/
+│       ├── amendment-group-facets.test.ts
 │       ├── amendment-pagination.test.ts
 │       ├── amendment-selectors.test.ts
 │       ├── dossier-filters.test.ts
@@ -230,7 +234,8 @@ france-parliament-mcp-server/
 │       ├── member-constituencies.test.ts
 │       ├── member-dissent.test.ts
 │       ├── parliament.test.ts
-│       └── search-child-failure.test.ts
+│       ├── search-child-failure.test.ts
+│       └── vote-options.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
