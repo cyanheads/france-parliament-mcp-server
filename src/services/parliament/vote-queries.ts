@@ -28,6 +28,7 @@ interface VoteSearch {
   chamber?: Chamber | undefined;
   dossier_id?: string | undefined;
   from_date?: string | undefined;
+  include_groups?: boolean | undefined;
   limit: number;
   member_id?: string | undefined;
   offset: number;
@@ -37,7 +38,7 @@ interface VoteSearch {
   to_date?: string | undefined;
   type?: string | undefined;
 }
-const groupJoin = `LEFT JOIN vote_groups g ON g.vote_id=p.vote_id AND g.group_key=CASE WHEN p.chamber='senat' THEN p.group_code ELSE p.group_key END`;
+const groupJoin = `LEFT JOIN vote_groups g ON g.chamber=p.chamber AND g.vote_id=p.vote_id AND g.group_key=CASE WHEN p.chamber='senat' THEN p.group_code ELSE p.group_key END`;
 
 // Scalar max returns NULL for incomplete tallies. Strict comparison excludes ties and zero totals.
 const countedMajority = `CASE
@@ -60,6 +61,46 @@ const senatePresidentialTerms = [
 const senatePresidentOnVoteDate = senatePresidentialTerms
   .map(() => '(p.member_id=? AND v.date BETWEEN ? AND COALESCE(?,v.date))')
   .join(' OR ');
+
+function filterAgainstGroup(filters: Filters): void {
+  filters.add(
+    `p.group_code IS NOT NULL
+    AND p.group_code<>'NI'
+    AND p.position<>CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} ELSE g.majority END
+    AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
+      WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
+      WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
+        OR ${senatePresidentOnVoteDate}
+    END,0))`,
+    ...senatePresidentialTerms.flat(),
+  );
+}
+
+const voteGroupLabel = 'coalesce(g.label,o.label,m.label) label';
+const voteGroupFields = `g.vote_id,g.group_key,g.chamber,g.group_code,${voteGroupLabel},g.majority,g.provenance,g.pour,g.contre,g.abstention,g.non_votant`;
+const voteGroupLabelJoin = `LEFT JOIN organs o ON o.id=g.group_code AND o.chamber=g.chamber
+  LEFT JOIN (SELECT organ_id,min(label) label FROM memberships WHERE chamber='senat' AND kind='group' GROUP BY organ_id) m ON g.chamber='senat' AND m.organ_id=g.group_code`;
+
+function attachVoteGroups(db: SqliteHandle, items: Data[]): void {
+  if (!items.length) return;
+  const voteIds = [...new Set(items.map((item) => String(item.id)))];
+  const rows = records(
+    db,
+    `SELECT ${voteGroupFields},CASE WHEN g.chamber='assemblee' THEN ${countedMajority} END counted_majority
+    FROM vote_groups g ${voteGroupLabelJoin}
+    WHERE g.vote_id IN (${whereIn(voteIds)}) ORDER BY g.vote_id,g.chamber,g.group_key`,
+    ...voteIds,
+  );
+  const byVote = new Map<string, Data[]>();
+  for (const { chamber, vote_id, ...group } of rows) {
+    if (chamber === 'senat') delete group.counted_majority;
+    const key = `${chamber}:${vote_id}`;
+    const groups = byVote.get(key);
+    if (groups) groups.push(group);
+    else byVote.set(key, [group]);
+  }
+  for (const item of items) item.groups = byVote.get(`${item.chamber}:${item.id}`) ?? [];
+}
 
 function attachDossierIds(db: SqliteHandle, items: Data[], hasVoteDossiers: boolean): void {
   if (!items.length) return;
@@ -145,26 +186,16 @@ export function searchVotes(input: VoteSearch) {
       "v.id,v.chamber,v.number,v.date,v.title,v.outcome,v.vote_type,v.dossier_id,v.vote_link,v.official_url,json_object('tallies',json_extract(v.detail,'$.tallies')) detail";
     if (applied.member_id) {
       const ids = linkedIds(db, 'member', applied.member_id);
-      from += ` JOIN vote_positions p ON p.vote_id=v.id ${groupJoin}`;
+      from += ` JOIN vote_positions p ON p.chamber=v.chamber AND p.vote_id=v.id ${groupJoin}`;
       f.add(`p.member_id IN (${whereIn(ids)})`, ...ids);
       f.eq('p.position', input.position);
-      if (input.against_group)
-        f.add(
-          `p.group_code IS NOT NULL
-          AND p.group_code<>'NI'
-          AND p.position<>CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} ELSE g.majority END
-          AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
-            WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
-            WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
-              OR ${senatePresidentOnVoteDate}
-          END,0))`,
-          ...senatePresidentialTerms.flat(),
-        );
+      if (input.against_group) filterAgainstGroup(f);
       fields += `,p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance,
         CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} END counted_majority`;
     }
     const result = page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit);
     attachDossierIds(db, result.items, hasVoteDossiers);
+    if (input.include_groups) attachVoteGroups(db, result.items);
     if (applied.member_id) {
       for (const item of result.items) {
         if (item.chamber === 'senat') delete item.counted_majority;
@@ -173,9 +204,6 @@ export function searchVotes(input: VoteSearch) {
     return { ...result, applied };
   });
 }
-
-const voteGroupLabelJoin = `LEFT JOIN organs o ON o.id=g.group_code AND o.chamber=g.chamber
-  LEFT JOIN (SELECT organ_id,min(label) label FROM memberships WHERE chamber='senat' AND kind='group' GROUP BY organ_id) m ON g.chamber='senat' AND m.organ_id=g.group_code`;
 
 function assembleePositionGroups(
   db: SqliteHandle,
@@ -235,7 +263,7 @@ function groupCodes(
       group_code: string | null;
       group_key: string;
       label: string | null;
-    }>(`SELECT g.group_code,g.group_key,coalesce(g.label,o.label,m.label) label FROM vote_groups g
+    }>(`SELECT g.group_code,g.group_key,${voteGroupLabel} FROM vote_groups g
     ${voteGroupLabelJoin} WHERE g.vote_id=?`)
     .all(id);
   const alias = chamber === 'senat' ? resolveSenatGroupAlias(db, filter, voteDate) : null;
@@ -280,6 +308,7 @@ export function getVote(
     positions_limit: number;
     position?: string | undefined;
     group?: string | undefined;
+    against_group?: boolean | undefined;
   },
 ) {
   const id = voteId(value);
@@ -303,10 +332,16 @@ export function getVote(
           ...codes,
         );
     }
+    let positionSource =
+      'vote_positions p LEFT JOIN members m ON m.chamber=p.chamber AND m.id=p.member_id';
+    if (input.against_group) {
+      positionSource += ` JOIN votes v ON v.chamber=p.chamber AND v.id=p.vote_id ${groupJoin}`;
+      filterAgainstGroup(f);
+    }
     const positions = page(
       db,
       'p.*,m.name',
-      'vote_positions p LEFT JOIN members m ON m.chamber=p.chamber AND m.id=p.member_id',
+      positionSource,
       f,
       'p.member_id',
       input.offset,
@@ -327,7 +362,7 @@ export function getVote(
       dossier_ids: dossierIds,
       groups: records(
         db,
-        `SELECT g.vote_id,g.group_key,g.chamber,g.group_code,coalesce(g.label,o.label,m.label) label,g.majority,g.provenance,g.pour,g.contre,g.abstention,g.non_votant,g.detail${chamber === 'assemblee' ? `,${countedMajority} counted_majority` : ''}
+        `SELECT ${voteGroupFields},g.detail${chamber === 'assemblee' ? `,${countedMajority} counted_majority` : ''}
         FROM vote_groups g ${voteGroupLabelJoin} WHERE g.vote_id=? ORDER BY g.group_key`,
         id,
       ),

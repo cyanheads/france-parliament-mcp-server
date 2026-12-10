@@ -316,6 +316,37 @@ describe('member departures from the group majority', () => {
     });
   });
 
+  it('uses the member dissent rules for named positions on a single vote', async () => {
+    for (const id of [
+      'VTANR5L17V24', // PAN
+      'VTANR5L17V22', // PSE
+      'VTANR5L17V21', // MG
+      'VTANR5L17V127', // tied
+      'VTANR5L17V126', // no positive count
+      'VTANR5L17V125', // incomplete count
+      'VTANR5L17V119', // anonymous block
+      'scr2024-10', // president of the sitting
+      'scr2024-12', // government member
+      'scr2024-14', // deputy
+      'scr2024-15', // MEP
+      'scr2007-44', // Senate president with an unclassified non-vote
+    ]) {
+      checkPage(await runToolContract(getVoteTool, { id, against_group: true }), {
+        vote: { positions: [], positions_total: 0 },
+      });
+    }
+    for (const [id, member_id, position] of [
+      ['VTANR5L17V23', 'PA10', 'non_votant'],
+      ['scr2024-11', '12345A', 'non_votant'],
+      ['scr2011-301', '86034E', 'non_votant'],
+      ['scr2015-179', '86034E', 'contre'],
+    ]) {
+      checkPage(await runToolContract(getVoteTool, { id, against_group: true }), {
+        vote: { positions_total: 1, positions: [{ member_id, position }] },
+      });
+    }
+  });
+
   it('keeps an actual dissenting vote by a Senate president', async () => {
     checkPage(
       await runToolContract(searchVotesTool, {

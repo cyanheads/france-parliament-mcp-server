@@ -60,6 +60,12 @@ export const getVoteTool = tool('frparl_get_vote', {
     group: optionalText(
       'Filter named positions by group code or words in its label, including verified Sénat AMELI aliases on the vote date and dated Assemblée groups on anonymous PO0 votes.',
     ),
+    against_group: z
+      .boolean()
+      .optional()
+      .describe(
+        'Keep positions differing from the known Assemblée counted plurality or Sénat group majority. Excludes Non inscrits (NI), institutional non-votes and non-votes by the serving Sénat president.',
+      ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the vote resolved.'),
@@ -140,9 +146,11 @@ export const getVoteTool = tool('frparl_get_vote', {
     const total = result.vote?.positions_total;
     if (typeof total === 'number' && total > 0 && input.offset >= total)
       notices.push('The offset is past the last named position. Start again at offset 0.');
-    if (total === 0 && (input.position || input.group))
+    if (total === 0 && (input.position || input.group || input.against_group))
       notices.push(
-        'No named positions match these filters. Try removing the position or group filter.',
+        input.against_group
+          ? 'No named positions match these filters. To search all named positions, omit against_group, group and position.'
+          : 'No named positions match these filters. Try removing the position or group filter.',
       );
     ctx.enrich({
       next_offset: typeof result.vote?.next_offset === 'number' ? result.vote.next_offset : null,

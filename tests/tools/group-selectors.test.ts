@@ -195,6 +195,10 @@ describe('published groups', () => {
         },
       });
 
+      expectResult(await runToolContract(getVoteTool, { id: 'scr2025-169', against_group: true }), {
+        vote: { positions: [], positions_total: 0, next_offset: null },
+      });
+
       expectResult(await runToolContract(getVoteTool, { id: 'scr2025-169', group: 'LaREM' }), {
         vote: {
           positions: [expect.objectContaining({ member_id: '04045F', group_code: 'LREM' })],
@@ -277,6 +281,15 @@ describe('published groups', () => {
           next_offset: null,
         },
       },
+    );
+
+    expectResult(
+      await runToolContract(getVoteTool, {
+        id: 'VTANR5L17V489',
+        group: 'Ensemble pour la République',
+        against_group: true,
+      }),
+      { vote: { positions: [], positions_total: 0, next_offset: null } },
     );
 
     expectResult(

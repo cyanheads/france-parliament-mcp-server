@@ -51,6 +51,31 @@ const output = pageOutput(
         .json()
         .nullable()
         .describe('Published roll-call counts keyed by measure or voting position.'),
+      groups: z
+        .array(
+          z
+            .object({
+              group_key: z
+                .string()
+                .describe('Distinct group block identifier within the roll call.'),
+              group_code: z.string().nullable().describe('Known group code.'),
+              label: z.string().nullable().describe('Known group name.'),
+              pour: z.int().nullable().describe('Votes in favor.'),
+              contre: z.int().nullable().describe('Votes against.'),
+              abstention: z.int().nullable().describe('Recorded abstentions.'),
+              non_votant: z.int().nullable().describe('Recorded non-voters.'),
+              majority: z.string().nullable().describe('Published or derived group majority.'),
+              provenance: z.string().nullable().describe('Source of the group totals.'),
+              counted_majority: z
+                .enum(['pour', 'contre', 'abstention'])
+                .nullable()
+                .optional()
+                .describe('Assemblée-only positive plurality, null for ties or missing counts.'),
+            })
+            .describe('One published Assemblée group block or derived Sénat group.'),
+        )
+        .optional()
+        .describe('Compact group breakdown when include_groups is true.'),
       member_id: z.string().optional().describe('Matched identity when filtering by member.'),
       position: z
         .string()
@@ -122,6 +147,10 @@ export const searchVotesTool = tool('frparl_search_votes', {
     query,
     chamber,
     dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
+    include_groups: z
+      .boolean()
+      .optional()
+      .describe('Include compact group tallies and majority on each roll call. Defaults to false.'),
     member_id: optionalText(`${identifierGuide.member} Find IDs with frparl_search_members.`),
     position: z
       .enum(['pour', 'contre', 'abstention', 'non_votant'])
