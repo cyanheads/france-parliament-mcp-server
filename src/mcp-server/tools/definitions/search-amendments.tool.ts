@@ -4,6 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { amendmentFacets } from '../../../services/parliament/amendment-facets.js';
 import { identifierGuide } from '../../../services/parliament/identifiers.js';
 import {
   dispatchSearch,
@@ -23,6 +24,14 @@ import {
   render,
   searchContext,
 } from '../parliament-tool.js';
+
+const facetDimension = z.enum(amendmentFacets);
+const facetBucket = z
+  .object({
+    value: z.string().nullable().describe('Facet value. Null represents missing data.'),
+    count: z.int().positive().describe('Matching filings in this bucket across all pages.'),
+  })
+  .describe('One bucket in a requested amendment facet.');
 
 const output = pageOutput(
   z
@@ -61,7 +70,14 @@ const output = pageOutput(
         .describe('Published rationale when include_text is true.'),
     })
     .describe('Amendment summary.'),
-);
+).extend({
+  facets: z
+    .partialRecord(facetDimension, z.array(facetBucket))
+    .optional()
+    .describe(
+      'Requested dimensions over all filtered filings, ordered by descending count then value. Equal group codes combine across chambers. Sénat buckets use verified dated roster codes where possible and retain unresolved published codes. The group selector may match across buckets.',
+    ),
+});
 
 export const searchAmendmentsTool = tool('frparl_search_amendments', {
   description:
@@ -101,7 +117,7 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       `${identifierGuide.member} Find IDs with frparl_search_members. Matches authors and cosigners.`,
     ),
     group: optionalText(
-      'Political group code. Accepts published AMELI codes and matching Sénat roster codes from frparl_list_reference with topic groups.',
+      'Political group code. Accepts literal published codes and verified dated Sénat aliases from AMELI and the roster. Historical identities with insufficient or conflicting evidence remain unresolved.',
     ),
     article: optionalText('Words in the targeted division, such as article 4.'),
     stage: z
@@ -112,6 +128,12 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       .enum(['adopted', 'rejected', 'withdrawn', 'not_moved', 'inadmissible', 'fell'])
       .optional()
       .describe('Normalized outcome. Use fell for amendments marked Tombé.'),
+    facets: z
+      .array(facetDimension)
+      .optional()
+      .describe(
+        'Count the complete filtered result by any of chamber, stage, group_code, article or fate. Pagination still applies only to items.',
+      ),
     include_text: z
       .boolean()
       .optional()
@@ -135,24 +157,32 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       input.include_text ? 25 : 100,
     );
     const stage = input.stage === 'seance' ? 'séance' : input.stage;
+    const { facets, ...parameters } = input;
     const selectors = {
-      ...input,
+      ...parameters,
       stage,
     };
     const result = await dispatchSearch(
-      { family: 'amendments', input: { ...selectors, limit } },
+      { family: 'amendments', input: { ...selectors, facets, limit } },
       ctx.signal,
     );
-    ctx.enrich(
-      searchContext(
-        { ...selectors, ...result.applied },
-        limit,
-        result,
-        input.group && input.chamber !== 'assemblee'
-          ? 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates. For Sénat filings, try the published AMELI group code or a matching roster code from frparl_list_reference with topic groups.'
-          : 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.',
-      ),
+    const emptyNotice =
+      input.group && input.chamber !== 'assemblee'
+        ? 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates. For Sénat filings, try the published AMELI group code or a roster code from frparl_list_reference with topic groups. Unverified historical group identities are only searchable by their literal code.'
+        : 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.';
+    const legacyGroups =
+      'This legacy mirror resolves documented Sénat aliases. Other historical spellings stay unresolved until mirror:refresh or mirror:top-up.';
+    const context = searchContext(
+      { ...selectors, ...result.applied },
+      limit,
+      result,
+      result.legacyGroups && !result.total ? `${emptyNotice} ${legacyGroups}` : emptyNotice,
+      result.legacyRevisions
+        ? 'This legacy mirror includes older Sénat revisions. Run mirror:refresh or mirror:top-up to restore latest-revision filtering.'
+        : undefined,
     );
+    if (result.legacyGroups && result.total) context.notices.push(legacyGroups);
+    ctx.enrich(context);
     return output.parse(result);
   },
   format: render,

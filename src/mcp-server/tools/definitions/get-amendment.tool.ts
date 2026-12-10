@@ -68,6 +68,14 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
               .nullable()
               .optional()
               .describe('Published outcome, including unrecognized values.'),
+            superseded: z
+              .literal(true)
+              .optional()
+              .describe('A later Sénat revision supersedes this filing.'),
+            superseded_by: z
+              .string()
+              .optional()
+              .describe('Amendment ID of the unique latest revision when known.'),
             dispositif: z
               .string()
               .nullable()

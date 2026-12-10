@@ -418,7 +418,7 @@ it('excludes superseded Sénat revisions from search while preserving detail, vo
     INSERT INTO amendment_articles(amendment_articles) VALUES('rebuild');
   `);
 
-  async function assertExclusion(mode: 'v2-fallback' | 'v3-materialized') {
+  async function assertExclusion(mode: 'v3-materialized') {
     const repro = await runToolContract(searchAmendmentsTool, {
       chamber: 'senat',
       text_id: 'senat:2025:814',
@@ -515,5 +515,130 @@ it('excludes superseded Sénat revisions from search while preserving detail, vo
 
   // 2) Un-migrated v2 snapshot fallback (no superseded_amendments table).
   await updateFixture('DROP TABLE superseded_amendments');
-  await assertExclusion('v2-fallback');
+  for (const chamber of ['senat', undefined] as const) {
+    const legacy = await runToolContract(searchAmendmentsTool, {
+      chamber,
+      text_id: 'senat:2025:814',
+      number: '3',
+      limit: 101,
+      offset: 4,
+    });
+    expect(legacy.structuredContent).toMatchObject({ total: 3, items: [], next_offset: null });
+    expect(legacy.structuredContent).toHaveProperty(
+      'notices',
+      expect.arrayContaining([
+        expect.stringContaining('mirror:top-up'),
+        expect.stringContaining('reduced to 100'),
+        expect.stringContaining('past the last match'),
+      ]),
+    );
+    expect(JSON.stringify(legacy.content)).toContain('mirror:refresh');
+    const page = await runToolContract(searchAmendmentsTool, {
+      chamber,
+      text_id: 'senat:2025:814',
+      number: '3',
+    });
+    expect(page.structuredContent).toMatchObject({
+      total: 3,
+      items: expect.arrayContaining([expect.objectContaining({ id: 'senat:amd:1330452' })]),
+    });
+  }
+  const assemblee = await runToolContract(searchAmendmentsTool, { chamber: 'assemblee' });
+  expect(JSON.stringify(assemblee.content)).not.toContain('mirror:refresh');
+  const empty = await runToolContract(searchAmendmentsTool, { text_id: 'senat:2025:9999' });
+  expect(empty.structuredContent).toMatchObject({ total: 0, items: [] });
+  expect(JSON.stringify(empty.content)).toContain('mirror:refresh');
+});
+
+it('keeps current detail and reciprocal vote links available', async () => {
+  const detail = await runToolContract(getAmendmentTool, { ids: ['senat:amd:13', 'senat:amd:14'] });
+  expect(detail.structuredContent).toMatchObject({
+    items: [
+      { id: 'senat:amd:13', number: 'II-12 rectifié', votes: [{ id: 'scr2024-8' }] },
+      { id: 'senat:amd:14', number: 'II-12 rectifié ter' },
+    ],
+  });
+  expect(JSON.stringify(detail.content)).toContain('scr2024-8');
+});
+
+it('links a historical filing to its latest revision even on a legacy snapshot', async () => {
+  await editToolSnapshot((db) => {
+    db.exec(`
+      INSERT INTO amendments(key,id,chamber,number,text_id,detail) VALUES
+        ('tie','senat:amd:17','senat','II-12 rectifié ter','ameli:1','{"rev":"3"}'),
+        ('unknown','senat:amd:20','senat','II-12','ameli:1','{"rev":"unknown"}'),
+        ('new-rev','senat:amd:22','senat','II-120 rectifié','ameli:3','{"rev":"1"}');
+    `);
+    rebuildSupersededAmendments(db);
+  });
+  for (const legacy of [false, true]) {
+    if (legacy) await updateFixture('DROP TABLE superseded_amendments');
+    const result = await runToolContract(getAmendmentTool, {
+      ids: [
+        'senat:amd:16',
+        'senat:amd:15',
+        'senat:amd:14',
+        'senat:amd:12',
+        'senat:amd:20',
+        'AMANR5L17PO838901B3211P0D1N000643',
+      ],
+    });
+    expect(result.structuredContent).toHaveProperty('items.0.superseded_by', 'senat:amd:22');
+    expect(result.structuredContent).toHaveProperty('items.0.superseded', true);
+    expect(result.structuredContent).not.toHaveProperty('items.1.superseded');
+    expect(result.structuredContent).not.toHaveProperty('items.2.superseded');
+    expect(result.structuredContent).toHaveProperty('items.3.superseded', true);
+    expect(result.structuredContent).not.toHaveProperty('items.3.superseded_by');
+    expect(result.structuredContent).not.toHaveProperty('items.4.superseded');
+    expect(result.structuredContent).not.toHaveProperty('items.5.superseded');
+    expect(JSON.stringify(result.content)).toContain('superseded_by');
+  }
+});
+
+it('decodes only equivalent HTML text in detail and search', async () => {
+  const source =
+    '<div data-note="&eacute;"><p title=x&#32;y>Alin&#233;a&nbsp;6, l&#8217;&#233;tablissement, &lt;&#60;&#x3C;&quot;&#34;&gt;&apos;&amp; &not&#105;n; <span>&eacute;&NotEqualTilde;</span></p><!-- &eacute; --><script>&eacute;</script></div>';
+  const expected =
+    '<div data-note="&eacute;"><p title=x&#32;y>Alinéa\u00a06, l’établissement, &lt;&#60;&#x3C;&quot;&#34;&gt;&apos;&amp; ¬in; <span>é≂̸</span></p><!-- &eacute; --><script>&eacute;</script></div>';
+  await editToolSnapshot((db) =>
+    db
+      .prepare('UPDATE amendments SET dispositif=?,expose=? WHERE id=?')
+      .run(source, source, 'senat:amd:14'),
+  );
+  const detail = await runToolContract(getAmendmentTool, { ids: ['senat:amd:14'] });
+  const search = await runToolContract(searchAmendmentsTool, {
+    chamber: 'senat',
+    text_id: 'senat:2024:100',
+    stage: 'séance',
+    number: 'II-12',
+    include_text: true,
+  });
+  for (const result of [detail, search]) {
+    expect(result.structuredContent).toMatchObject({
+      items: [{ dispositif: expected, expose: expected }],
+    });
+    const block = result.content[0];
+    if (block?.type !== 'text') throw new Error('Expected text content.');
+    expect(block.text).toContain(JSON.stringify(expected));
+  }
+});
+
+it('leaves scripting-enabled noscript and double-escaped script intact', async () => {
+  const raw =
+    '<template><style>&eacute;</style><NOSCRIPT>&eacute;</NOSCRIPT></template><noscript>&eacute;</noscript><script><!--<script></script>&eacute;</script>';
+  const source = `<p>&eacute;</p>${raw}<p>&#233;</p>`;
+  const expected = `<p>é</p>${raw}<p>é</p>`;
+  const unclosed = '<noscript>&eacute;';
+  await editToolSnapshot((db) =>
+    db
+      .prepare('UPDATE amendments SET dispositif=?,expose=? WHERE id=?')
+      .run(source, `<p>&eacute;</p>${unclosed}`, 'senat:amd:14'),
+  );
+  const result = await runToolContract(getAmendmentTool, { ids: ['senat:amd:14'] });
+  expect(result.structuredContent).toMatchObject({
+    items: [{ dispositif: expected, expose: `<p>é</p>${unclosed}` }],
+  });
+  const block = result.content[0];
+  if (block?.type !== 'text') throw new Error('Expected text content.');
+  expect(block.text).toContain(JSON.stringify(expected));
 });

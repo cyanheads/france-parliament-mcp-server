@@ -93,6 +93,71 @@ describe('live amendment detail', () => {
     }
   });
 
+  it('decodes the latest live Assemblée text without changing the source markup', async () => {
+    const http = createFetchMock([
+      {
+        match: url(liveId),
+        respond: () =>
+          Response.json({
+            uid: liveId,
+            corps: {
+              contenuAuteur: {
+                dispositif:
+                  '<p style="text-align: justify;">la premi&#x00E8;re phrase de l&#x2019;alin&#x00E9;a&nbsp;2</p>',
+              },
+            },
+          }),
+      },
+    ]);
+    http.install();
+    try {
+      await expectDetail([liveId], {
+        items: [
+          {
+            id: liveId,
+            dispositif: '<p style="text-align: justify;">la première phrase de l’alinéa\u00a02</p>',
+            expose: null,
+          },
+        ],
+      });
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('decodes nested structured credit text while retaining valid JSON and XML attributes', async () => {
+    const source = {
+      '@qualifier': 'd&#233;tail',
+      programme: { tab: [{ cell: '<p>Cr&#233;dit&#9;public</p>' }, { cell: null }] },
+    };
+    const http = createFetchMock([
+      {
+        match: url(liveId),
+        respond: () =>
+          Response.json({
+            uid: liveId,
+            corps: { contenuAuteur: { dispositifAmdtCreditPLF: source } },
+          }),
+      },
+    ]);
+    http.install();
+    try {
+      await expectDetail([liveId], {
+        items: [
+          {
+            id: liveId,
+            dispositif: JSON.stringify({
+              '@qualifier': 'd&#233;tail',
+              programme: { tab: [{ cell: '<p>Crédit\tpublic</p>' }, { cell: null }] },
+            }),
+          },
+        ],
+      });
+    } finally {
+      http.restore();
+    }
+  });
+
   it('resolves all rows, joins and credits from the generation promoted during the fetch', async () => {
     const open = await sqliteOpener();
     const dir = mirrorDataDir();

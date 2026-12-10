@@ -11,12 +11,15 @@ import { readLiveAmendment } from '../mirror/publication-feed.js';
 import { SourceHttpError } from '../mirror/source-files.js';
 import { filterAmendmentGroups } from '../senat/amendment-groups.js';
 import { amendmentVotes } from '../senat/vote-amendment-links.js';
-import { fallenAmendmentLabel, recoverFallenFate } from './amendment-fates.js';
 import {
-  amendmentNumberKey,
-  amendmentNumberKeySql,
-  baseAmendmentNumber,
-} from './amendment-number.js';
+  type AmendmentFacet,
+  type AmendmentFacetCounts,
+  amendmentFacetQuery,
+} from './amendment-facets.js';
+import { fallenAmendmentLabel, recoverFallenFate } from './amendment-fates.js';
+import { amendmentNumberKey, baseAmendmentNumber } from './amendment-number.js';
+import { supersession } from './amendment-supersession.js';
+import { amendmentText } from './amendment-text.js';
 import { assembleeAmendmentLookup } from './assemblee-amendment-lookup.js';
 import {
   amendmentId,
@@ -39,7 +42,6 @@ import {
   records,
   whereIn,
 } from './queries.js';
-import { senatRevisionSql } from './schema.js';
 import type { Chamber } from './source-contract.js';
 import { tokens } from './text.js';
 
@@ -48,6 +50,7 @@ interface AmendmentSearch {
   author_id?: string | undefined;
   chamber?: Chamber | undefined;
   dossier_id?: string | undefined;
+  facets?: AmendmentFacet[] | undefined;
   fate?: string | undefined;
   from_date?: string | undefined;
   group?: string | undefined;
@@ -83,29 +86,20 @@ export function searchAmendments(input: AmendmentSearch) {
       author_id: input.author_id ? memberId(input.author_id) : undefined,
       dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
     };
+    const dossierIds = applied.dossier_id
+      ? linkedIds(db, 'dossier', applied.dossier_id)
+      : undefined;
     const f = new Filters();
     f.fts('amendments', input.query, 'a.rowid');
     f.eq('a.chamber', input.chamber);
-    if (input.chamber !== 'assemblee') {
-      if (hasTable(db, 'superseded_amendments')) {
-        f.add(
-          input.chamber === 'senat'
-            ? 'NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id)'
-            : "(a.chamber<>'senat' OR NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id))",
-        );
-      } else {
-        const rowRev = senatRevisionSql('a');
-        const peerRev = senatRevisionSql('peer');
-        f.add(
-          `(a.chamber<>'senat' OR a.text_id IS NULL OR a.text_id='' OR a.number IS NULL OR trim(a.number)='' OR ${rowRev} IS NULL OR NOT EXISTS (
-            SELECT 1 FROM amendments peer
-            WHERE peer.chamber='senat' AND peer.text_id=a.text_id
-              AND peer.number IS NOT NULL AND trim(peer.number)<>''
-              AND (${amendmentNumberKeySql('peer.number')})=(${amendmentNumberKeySql('a.number')})
-              AND ${peerRev}>${rowRev}
-          ))`,
-        );
-      }
+    const includesSenat = input.chamber !== 'assemblee' && (!textId || textId.startsWith('senat:'));
+    const hasSuperseded = includesSenat && hasTable(db, 'superseded_amendments');
+    if (hasSuperseded) {
+      f.add(
+        input.chamber === 'senat'
+          ? 'NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id)'
+          : "(a.chamber<>'senat' OR NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id))",
+      );
     }
     f.eq('a.public_text_id', textId);
     f.eq(`(${amendmentNumberKey})`, applied.number);
@@ -114,9 +108,14 @@ export function searchAmendments(input: AmendmentSearch) {
       f.add("(a.fate='fell' OR (a.fate IS NULL AND a.raw_fate=?))", fallenAmendmentLabel);
     else f.eq('a.fate', input.fate);
     f.dates('a.filing_date', input.from_date, input.to_date);
-    const hasGroupAliases = input.group
-      ? filterAmendmentGroups(db, f, input.group, input.chamber, textId)
-      : false;
+    const groupMatches = input.group
+      ? filterAmendmentGroups(db, f, input.group, input.chamber, {
+          textId,
+          dossierIds,
+          fromDate: input.from_date,
+          toDate: input.to_date,
+        })
+      : null;
     if (input.article) {
       const terms = tokens(input.article);
       if (!terms.length) invalid('article', 'Provide a division name or article number.');
@@ -133,18 +132,15 @@ export function searchAmendments(input: AmendmentSearch) {
         ...ids,
       );
     }
-    if (applied.dossier_id) {
-      const ids = linkedIds(db, 'dossier', applied.dossier_id);
-      f.add(`a.dossier_id IN (${whereIn(ids)})`, ...ids);
-    }
+    if (dossierIds) f.add(`a.dossier_id IN (${whereIn(dossierIds)})`, ...dossierIds);
     const fields =
       'id,chamber,number,text_id,public_text_id,dossier_id,article,author_id,author,cosigner_count,group_code,filing_date,stage,fate,raw_fate,official_url' +
       (input.include_text ? ',dispositif,expose' : '');
     // Page narrow keys first so SQLite never sorts the dispositif and exposé of skipped rows.
     const order = 'filing_date DESC,id';
     const keys =
-      applied.number !== undefined || hasGroupAliases
-        ? amendmentSelectorPage(db, f, input.offset, input.limit)
+      applied.number !== undefined || groupMatches || input.facets?.length
+        ? amendmentSelectorPage(db, f, input, includesSenat, groupMatches)
         : page(db, 'a.rowid AS row_id', 'amendments a', f, order, input.offset, input.limit);
     const ids = keys.items.map((row) => Number(row.row_id));
     const items = ids.length
@@ -152,32 +148,72 @@ export function searchAmendments(input: AmendmentSearch) {
           db,
           `SELECT ${fields} FROM amendments WHERE rowid IN (${whereIn(ids)}) ORDER BY ${order}`,
           ...ids,
-        ).map((item) => recoverFallenFate(item, item.raw_fate))
+        ).map((item) => amendmentText(recoverFallenFate(item, item.raw_fate)))
       : [];
-    return { items, total: keys.total, next_offset: keys.next_offset, applied };
+    return {
+      items,
+      total: keys.total,
+      next_offset: keys.next_offset,
+      applied,
+      ...('facets' in keys ? { facets: keys.facets } : undefined),
+      legacyRevisions: includesSenat && !hasSuperseded,
+      legacyGroups:
+        includesSenat && (input.group || input.facets?.includes('group_code'))
+          ? !hasTable(db, 'amendment_group_routes')
+          : false,
+    };
   });
 }
 
-function amendmentSelectorPage(db: SqliteHandle, filters: Filters, offset: number, limit: number) {
+function amendmentSelectorPage(
+  db: SqliteHandle,
+  filters: Filters,
+  { offset, limit, facets }: AmendmentSearch,
+  includesSenat: boolean,
+  groupMatches: ReturnType<typeof filterAmendmentGroups>,
+) {
   // Count and select from the same narrow match set, including on older snapshots without an index.
+  const facetQuery = facets?.length ? amendmentFacetQuery(db, facets, includesSenat) : undefined;
   const rows = db
-    .prepare<{ row_id: number | null; total: number }>(`
-    WITH matched AS MATERIALIZED (
-      SELECT a.rowid AS row_id,filing_date,id FROM amendments a${filters.sql}
+    .prepare<
+      | { kind: 0; row_id: number | null; total: number }
+      | { kind: 1; dimension: AmendmentFacet; value: string | null; count: number }
+    >(`
+    WITH ${groupMatches?.sql ?? ''} ${facetQuery?.prefix ?? ''} matched AS MATERIALIZED (
+      SELECT a.rowid AS row_id,filing_date,id${facetQuery?.projection ?? ''} FROM amendments a${filters.sql}
     ), selected AS (
-      SELECT * FROM matched ORDER BY filing_date DESC,id LIMIT ? OFFSET ?
+      SELECT row_id,filing_date,id FROM matched ORDER BY filing_date DESC,id LIMIT ? OFFSET ?
     ), totals AS (SELECT count(*) AS total FROM matched)
-    SELECT selected.row_id,totals.total FROM totals LEFT JOIN selected ON 1
-    ORDER BY selected.filing_date DESC,selected.id
+    SELECT 0 AS kind,selected.row_id,totals.total,selected.filing_date,selected.id,
+      NULL AS dimension,NULL AS value,NULL AS count FROM totals LEFT JOIN selected ON 1
+    ${facetQuery ? `UNION ALL SELECT 1,NULL,NULL,NULL,NULL,dimension,value,count FROM (${facetQuery.summaries})` : ''}
+    ORDER BY kind,filing_date DESC,id,dimension,count DESC,value
   `)
-    .all(...filters.args, limit, offset);
-  const total = rows[0]?.total;
-  if (total === undefined) throw new Error('Missing SQLite count result.');
-  const items = rows.filter((row) => row.row_id !== null);
+    .all(
+      ...(groupMatches?.args ?? []),
+      ...(facetQuery?.args ?? []),
+      ...filters.args,
+      limit,
+      offset,
+    );
+  const first = rows[0];
+  if (first?.kind !== 0) throw new Error('Missing SQLite count result.');
+  const total = first.total;
+  const items = rows.flatMap((row) =>
+    row.kind === 0 && row.row_id !== null ? [{ row_id: row.row_id }] : [],
+  );
+  const counts: AmendmentFacetCounts = {};
+  if (facets?.length) {
+    for (const dimension of facets) counts[dimension] = [];
+    for (const row of rows) {
+      if (row.kind === 1) counts[row.dimension]?.push({ value: row.value, count: row.count });
+    }
+  }
   return {
     items,
     total,
     next_offset: offset + items.length < total ? offset + items.length : null,
+    ...(facetQuery ? { facets: counts } : undefined),
   };
 }
 
@@ -185,7 +221,8 @@ function lookup(db: SqliteHandle, id: string): Data | null {
   const amendment = records(db, 'SELECT * FROM amendments WHERE id=?', id)[0];
   if (!amendment) return null;
   return {
-    ...recoverFallenFate(amendment, amendment.raw_fate),
+    ...amendmentText(recoverFallenFate(amendment, amendment.raw_fate)),
+    ...(amendment.chamber === 'senat' ? supersession(db, id) : undefined),
     signers: records(
       db,
       'SELECT * FROM amendment_signers WHERE amendment_id=? ORDER BY ordinal',
@@ -239,7 +276,7 @@ function normalizeLive(
     const amendment = result.find((b) => b.table === 'amendments')?.rows[0];
     if (!amendment || amendment.id !== id) return null;
     return {
-      ...record(amendment as DbRow),
+      ...amendmentText(record(amendment as DbRow)),
       signers: result
         .filter((b) => b.table === 'amendment_signers')
         .flatMap((b) => b.rows.map((r) => record(r as DbRow))),

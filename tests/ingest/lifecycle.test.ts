@@ -264,6 +264,8 @@ it('publishes cross-chamber joins and preserves the last good generation between
       INSERT INTO amendments(key,source_id,revision,id,chamber,number,text_id,public_text_id,stage,filing_date,detail) VALUES
         ('["assemblee","AMANR5L17PO838901B3210P1D1N000508"]','an-amendements','v1','AMANR5L17PO838901B3210P1D1N000508','assemblee','I-508 (2ème Rect)','PRJLANR5L17B3210','PRJLANR5L17B3210','séance','2026-10-02',NULL),
         ('["senat","senat:amd:710"]','sn-ameli','v1','senat:amd:710','senat','7','ameli:60','senat:2026:17','séance','2026-10-01','{"num":"7","rev":"0"}');
+      UPDATE amendments SET group_code='GEX-AMELI',
+        detail=json_set(detail,'$.group_name','Groupe exemple') WHERE id='senat:amd:71';
       DROP TABLE vote_dossiers;
       DROP TABLE superseded_amendments;
       DROP INDEX amendments_by_base_number;
@@ -279,13 +281,16 @@ it('publishes cross-chamber joins and preserves the last good generation between
     v2.close();
   }
   await runMirrorCommand('mirror:refresh', signal, dir);
-  const v3Upgraded = await readSourceStatus(dir);
-  expect(v3Upgraded.generation).not.toBe(upgraded.generation);
+  const v4Upgraded = await readSourceStatus(dir);
+  expect(v4Upgraded.generation).not.toBe(upgraded.generation);
   await withSnapshot((db) => {
     expect(hasAmendmentSearchIndexes(db)).toBe(true);
     expect(db.prepare('SELECT MAX(version) AS version FROM schema_version').get()).toEqual({
-      version: 3,
+      version: 4,
     });
+    expect(
+      db.prepare("SELECT alias,code FROM amendment_group_routes WHERE alias='GEX-AMELI'").all(),
+    ).toEqual([{ alias: 'GEX-AMELI', code: 'GEX' }]);
     expect(
       db
         .prepare(
@@ -337,13 +342,13 @@ it('publishes cross-chamber joins and preserves the last good generation between
     v2Check.close();
   }
   await runMirrorCommand('mirror:refresh', signal, dir);
-  expect((await readSourceStatus(dir)).generation).toBe(v3Upgraded.generation);
+  expect((await readSourceStatus(dir)).generation).toBe(v4Upgraded.generation);
 
   exports['an-amendements'] = Buffer.from('fixture with matching MD5 but invalid ZIP');
   amendmentBuild = '2026-10-04 10:00:00';
   await runMirrorCommand('mirror:refresh', signal, dir);
   const failed = await readSourceStatus(dir);
-  expect(failed.generation).toBe(v3Upgraded.generation);
+  expect(failed.generation).toBe(v4Upgraded.generation);
   expect(source(failed, 'an-amendements')).toMatchObject({
     revision: source(initial, 'an-amendements')?.revision,
     last_error: 'Source could not be imported and validated',
@@ -361,7 +366,14 @@ it('publishes cross-chamber joins and preserves the last good generation between
   await runMirrorCommand('mirror:top-up', signal, dir);
   expect(details).toEqual(['2026-10-05T08:00:00.000Z']);
   const toppedUp = await readSourceStatus(dir);
-  expect(toppedUp.generation).not.toBe(v3Upgraded.generation);
+  expect(toppedUp.generation).not.toBe(v4Upgraded.generation);
+  expect(
+    await withSnapshot(
+      (db) =>
+        db.prepare("SELECT alias,code FROM amendment_group_routes WHERE alias='GEX-AMELI'").all(),
+      dir,
+    ),
+  ).toEqual([{ alias: 'GEX-AMELI', code: 'GEX' }]);
   expect(
     await withSnapshot(
       (db) =>

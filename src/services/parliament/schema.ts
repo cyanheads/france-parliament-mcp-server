@@ -5,6 +5,7 @@
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
 import {
   initializeAmendmentGroupAliases,
+  rebuildAmendmentGroupRoutes,
   rebuildAmendmentGroupSpans,
 } from '../senat/amendment-groups.js';
 import { linkSenatVoteAmendments } from '../senat/vote-amendment-links.js';
@@ -115,6 +116,7 @@ export function hasAmendmentSearchIndexes(db: SqliteHandle): boolean {
     baseNumberIndexes.every(([name, sql]) => indexSql.get(name)?.sql === sql) &&
     Boolean(hasTable.get('superseded_amendments')) &&
     Boolean(hasTable.get('vote_dossiers')) &&
+    Boolean(hasTable.get('amendment_group_routes')) &&
     Boolean(indexSql.get('vote_dossiers_by_dossier_id_chamber_vote_id')?.sql) &&
     Boolean(indexSql.get('vote_dossiers_by_vote_id_chamber_dossier_id')?.sql)
   );
@@ -307,6 +309,7 @@ export function finalizeGeneration(db: SqliteHandle): void {
     bridgeDossiers(db);
     linkSenatVoteAmendments(db);
     rebuildAmendmentGroupSpans(db);
+    rebuildAmendmentGroupRoutes(db);
     rebuildSupersededAmendments(db);
     db.exec(`
       UPDATE members AS m SET

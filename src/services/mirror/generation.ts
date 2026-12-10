@@ -28,6 +28,7 @@ import {
   type SourceId,
   type Table,
 } from '../parliament/source-contract.js';
+import { rebuildAmendmentGroupRoutes } from '../senat/amendment-groups.js';
 import { readSenat } from '../senat/read-senat.js';
 import type { SourceStatus } from './catalog.js';
 import type { Publication } from './publication-feed.js';
@@ -168,7 +169,7 @@ export async function buildGeneration(options: {
       primaryKey: 'key',
       columns: amendmentColumns,
       fts: ['search_text'],
-      version: 3,
+      version: 4,
       migrations: [
         {
           version: 1,
@@ -187,6 +188,7 @@ export async function buildGeneration(options: {
             backfillVoteDossiers(db);
           },
         },
+        { version: 4, up: rebuildAmendmentGroupRoutes },
       ],
     }),
     syncLeaseTtlMs: 30 * 60 * 1000,
