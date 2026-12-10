@@ -5,7 +5,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { identifierGuide } from '../../../services/parliament/identifiers.js';
-import { getMember } from '../../../services/parliament/member-queries.js';
+import { getMember, memberSections } from '../../../services/parliament/member-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
 export const getMemberTool = tool('frparl_get_member', {
@@ -33,6 +33,12 @@ export const getMemberTool = tool('frparl_get_member', {
       .trim()
       .min(1)
       .describe(`${identifierGuide.member} Find IDs with frparl_search_members.`),
+    sections: z
+      .array(z.enum(memberSections))
+      .optional()
+      .describe(
+        'Member sections to return. Omit for all sections or pass an empty list for only the resolved ID.',
+      ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the identifier resolved.'),
@@ -66,12 +72,12 @@ export const getMemberTool = tool('frparl_get_member', {
           .describe('Counts by chamber with named voting records.'),
       })
       .nullable()
-      .describe('Full member detail, or null for a well-formed unknown ID.'),
+      .describe('Selected member detail, or null for a well-formed unknown ID.'),
     ...provenance,
   }),
   enrichment: { notice: z.string().nullable().describe('Recovery guidance for an unknown ID.') },
-  async handler({ id }, ctx) {
-    const result = await getMember(id);
+  async handler({ id, sections }, ctx) {
+    const result = await getMember(id, sections);
     ctx.enrich({
       notice: result.found ? null : 'Use frparl_search_members to find a matching ID.',
     });

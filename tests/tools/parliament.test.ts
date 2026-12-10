@@ -222,6 +222,45 @@ describe('published mirror', () => {
     );
   });
 
+  it('projects selected member sections across linked chamber identities', async () => {
+    const result = await runToolContract(getMemberTool, {
+      id: memberUrl,
+      sections: ['memberships', 'memberships', 'recorded_positions'],
+    });
+    readSuccess(result, {
+      found: true,
+      notice: null,
+      sources: [expect.objectContaining({ producer: 'Sénat' })],
+      refresh_warnings: [expect.stringContaining('HTTP 502')],
+    });
+    expect(result.structuredContent).toHaveProperty('member', {
+      id: '12345A',
+      memberships: [expect.objectContaining({ member_id: 'PA10', role: 'Président' })],
+      recorded_positions: [
+        { chamber: 'assemblee', positions: 1 },
+        { chamber: 'senat', positions: 1 },
+      ],
+    });
+  });
+
+  it('checks member existence for empty selections and preserves empty requested sections', async () => {
+    const minimal = await runToolContract(getMemberTool, { id: memberUrl, sections: [] });
+    readSuccess(minimal, { found: true });
+    expect(minimal.structuredContent).toHaveProperty('member', { id: '12345A' });
+    const empty = await runToolContract(getMemberTool, { id: 'PA11', sections: ['mandates'] });
+    readSuccess(empty, { found: true });
+    expect(empty.structuredContent).toHaveProperty('member', { id: 'PA11', mandates: [] });
+    const missing = await runToolContract(getMemberTool, { id: 'PA999', sections: [] });
+    expect(readSuccess(missing, { found: false, member: null })).toContain('frparl_search_members');
+    const unknownSelection: Record<string, unknown> = { sections: ['groups'] };
+    readError(
+      await runToolContract(getMemberTool, { id: memberUrl, ...unknownSelection }),
+      JsonRpcErrorCode.InvalidParams,
+      'sections',
+      'invalid_arguments',
+    );
+  });
+
   it('rejects member and roll-call URLs from the wrong host or path', async () => {
     for (const id of [
       'https://assemblee-nationale.fr.example.org/dyn/deputes/PA10',

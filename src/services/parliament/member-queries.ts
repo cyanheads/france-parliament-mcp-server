@@ -134,37 +134,48 @@ export function searchMembers(input: MemberSearch) {
   });
 }
 
-export function getMember(value: string) {
+/** Sections available independently for either chamber's member record. */
+export const memberSections = [
+  'identities',
+  'mandates',
+  'memberships',
+  'recorded_positions',
+] as const;
+type MemberSection = (typeof memberSections)[number];
+
+export function getMember(value: string, sections: readonly MemberSection[] = memberSections) {
   const id = memberId(value);
   return readFamily('members', undefined, (db) => {
     const ids = linkedIds(db, 'member', id);
     const list = whereIn(ids);
-    const identities = records(
-      db,
-      `SELECT * FROM members WHERE id IN (${list}) ORDER BY id=? DESC,id`,
-      ...ids,
-      id,
-    );
-    if (!identities.length) return { found: false, member: null };
-    const member: Data = {
-      id,
-      identities,
-      mandates: records(
+    const identities = sections.includes('identities')
+      ? records(db, `SELECT * FROM members WHERE id IN (${list}) ORDER BY id=? DESC,id`, ...ids, id)
+      : undefined;
+    const found = identities
+      ? identities.length > 0
+      : db.prepare(`SELECT 1 FROM members WHERE id IN (${list}) LIMIT 1`).get(...ids);
+    if (!found) return { found: false, member: null };
+
+    const member: Data = { id };
+    if (identities) member.identities = identities;
+    if (sections.includes('mandates'))
+      member.mandates = records(
         db,
         `SELECT * FROM mandates WHERE member_id IN (${list}) ORDER BY start_date,end_date,mandate_id`,
         ...ids,
-      ),
-      memberships: records(
+      );
+    if (sections.includes('memberships'))
+      member.memberships = records(
         db,
         `SELECT * FROM memberships WHERE member_id IN (${list}) ORDER BY start_date,kind,membership_id`,
         ...ids,
-      ),
-      recorded_positions: records(
+      );
+    if (sections.includes('recorded_positions'))
+      member.recorded_positions = records(
         db,
         `SELECT chamber,count(*) positions FROM vote_positions WHERE member_id IN (${list}) GROUP BY chamber ORDER BY chamber`,
         ...ids,
-      ),
-    };
+      );
     return { found: true, member };
   });
 }
