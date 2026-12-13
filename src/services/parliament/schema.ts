@@ -3,6 +3,7 @@
  * @module services/parliament/schema
  */
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import { object as assembleeObject, uid as assembleeUid } from '../assemblee/assemblee-json.js';
 import {
   initializeAmendmentGroupAliases,
   rebuildAmendmentGroupRoutes,
@@ -106,13 +107,22 @@ export function senatRevisionSql(alias = ''): string {
   return `CASE WHEN json_type(${col},'$.rev') IN ('text','integer') AND ${raw}<>'' AND ${raw} NOT GLOB '*[^0-9]*' THEN CAST(${raw} AS INTEGER) END`;
 }
 
-/** Detect an up-to-date staged search schema without depending on framework metadata. */
+/** Current mirror store schema version for migrations and overlay-only upgrade checks. */
+export const MIRROR_SCHEMA_VERSION = 5;
+
+/** Detect whether a staged snapshot matches the current schema version and search indexes. */
 export function hasAmendmentSearchIndexes(db: SqliteHandle): boolean {
   const indexSql = db.prepare<{ sql: string | null }>(
     "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
   );
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+  const version = hasTable.get('schema_version')
+    ? (db
+        .prepare<{ version: number | null }>('SELECT MAX(version) AS version FROM schema_version')
+        .get()?.version ?? 0)
+    : 0;
   return (
+    version >= MIRROR_SCHEMA_VERSION &&
     baseNumberIndexes.every(([name, sql]) => indexSql.get(name)?.sql === sql) &&
     Boolean(hasTable.get('superseded_amendments')) &&
     Boolean(hasTable.get('vote_dossiers')) &&
@@ -178,6 +188,139 @@ export function backfillVoteDossiers(db: SqliteHandle): void {
       AND EXISTS (SELECT 1 FROM dossiers d WHERE d.chamber=v.chamber AND d.id=v.dossier_id);
     ANALYZE vote_dossiers;
   `);
+}
+
+/** Index existing Assemblée dossiers by DiscussionSeancePublique_Type reunionRef. */
+export function assembleeDossiersBySeance(
+  db: SqliteHandle,
+  dossierIds: ReadonlySet<string>,
+): Map<string, Set<string>> {
+  const dossiersBySeance = new Map<string, Set<string>>();
+  if (dossierIds.size === 0) return dossiersBySeance;
+  const events = db
+    .prepare<{ dossier_id: string; detail: string }>(
+      `SELECT dossier_id,detail FROM dossier_events WHERE chamber='assemblee' AND json_extract(detail,'$."@xsi:type"')='DiscussionSeancePublique_Type' AND json_extract(detail,'$.reunionRef') IS NOT NULL`,
+    )
+    .all();
+  for (const event of events) {
+    if (!dossierIds.has(event.dossier_id)) continue;
+    const seanceRef = assembleeUid(assembleeObject(JSON.parse(event.detail)).reunionRef);
+    if (!seanceRef) continue;
+    const dossiers = dossiersBySeance.get(seanceRef);
+    if (dossiers) dossiers.add(event.dossier_id);
+    else dossiersBySeance.set(seanceRef, new Set([event.dossier_id]));
+  }
+  return dossiersBySeance;
+}
+
+/** Upgrade stored Sénat text public_ids (adopted vs deposited, non-positive/external cleanup) and repair legacy /leg/leg/ URLs. */
+export function migrateSenatTexts(db: SqliteHandle): void {
+  db.exec(`
+    UPDATE texts
+    SET official_url = 'https://www.senat.fr/leg/' || substr(official_url, 30)
+    WHERE chamber = 'senat'
+      AND (id LIKE 'dosleg:ancien:%' OR id LIKE 'dosleg:texte:%')
+      AND official_url LIKE 'https://www.senat.fr/leg/leg/%';
+
+    UPDATE texts
+    SET public_id = NULL
+    WHERE chamber = 'senat'
+      AND id LIKE 'dosleg:texte:%'
+      AND public_id IS NOT NULL
+      AND (
+        number IS NULL
+        OR number = ''
+        OR number GLOB '*[^0-9]*'
+        OR CAST(number AS INTEGER) <= 0
+      );
+
+    UPDATE texts
+    SET public_id = NULL
+    WHERE chamber = 'senat'
+      AND id LIKE 'dosleg:texte:%'
+      AND public_id IS NOT NULL
+      AND coalesce(json_extract(detail, '$.typurl'), '') = 'E'
+      AND lower(coalesce(official_url, '')) NOT LIKE '%senat.fr%';
+
+    UPDATE texts
+    SET public_id = 'senat:tas:' || substr(public_id, 7)
+    WHERE chamber = 'senat'
+      AND id LIKE 'dosleg:texte:%'
+      AND public_id LIKE 'senat:%'
+      AND public_id NOT LIKE 'senat:tas:%'
+      AND (
+        (
+          official_url LIKE 'https://www.senat.fr/leg/%'
+          AND (
+            lower(trim(substr(official_url, 26))) LIKE 'tas%'
+            OR lower(trim(substr(official_url, 26))) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]/ta*'
+          )
+        )
+        OR (
+          nullif(trim(coalesce(official_url, '')), '') IS NULL
+          AND CAST(json_extract(detail, '$.oritxtcod') AS TEXT) IN ('2','6','7','8','9','11','27','31','34','40','42','43')
+        )
+      );
+
+    UPDATE texts
+    SET public_id = 'senat:tas:' || substr(public_id, 7)
+    WHERE chamber = 'senat'
+      AND id LIKE 'dosleg:ancien:%'
+      AND public_id LIKE 'senat:%'
+      AND public_id NOT LIKE 'senat:tas:%'
+      AND json_extract(detail, '$.origine') = 'TA';
+
+    ANALYZE texts;
+  `);
+}
+
+/** Backfill sitting-level seance_ref dossier links on unlinked ordinary Assemblée votes. */
+export function backfillAssembleeSeanceVotes(db: SqliteHandle): void {
+  const dossierIds = new Set(
+    db
+      .prepare<{ id: string }>("SELECT id FROM dossiers WHERE chamber='assemblee'")
+      .all()
+      .map(({ id }) => id),
+  );
+  const dossiersBySeance = assembleeDossiersBySeance(db, dossierIds);
+  if (dossiersBySeance.size === 0) return;
+
+  const candidates = db
+    .prepare<{ source_id: string; revision: string; id: string; detail: string }>(`
+      SELECT v.source_id, v.revision, v.id, v.detail
+      FROM votes v
+      WHERE v.chamber = 'assemblee'
+        AND v.vote_type = 'ordinaire'
+        AND v.dossier_id IS NULL
+        AND v.vote_link IS NULL
+        AND v.detail IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM vote_dossiers vd
+          WHERE vd.chamber = 'assemblee' AND vd.vote_id = v.id
+        )
+    `)
+    .all();
+
+  const insertLink = db.prepare(
+    "INSERT OR IGNORE INTO vote_dossiers(source_id,revision,vote_id,chamber,dossier_id,vote_link) VALUES (?,?,?,'assemblee',?,'seance_ref')",
+  );
+  const updateVote = db.prepare(
+    "UPDATE votes SET dossier_id=?, vote_link='seance_ref' WHERE chamber='assemblee' AND id=? AND dossier_id IS NULL AND vote_link IS NULL",
+  );
+
+  for (const vote of candidates) {
+    const detail = assembleeObject(JSON.parse(vote.detail));
+    if (assembleeUid(assembleeObject(assembleeObject(detail.objet).dossierLegislatif).dossierRef))
+      continue;
+    const seanceRef = assembleeUid(detail.seanceRef);
+    const sittingDossiers = seanceRef ? dossiersBySeance.get(seanceRef) : undefined;
+    if (sittingDossiers?.size !== 1) continue;
+    const [dossierId] = sittingDossiers;
+    if (!dossierId) continue;
+    insertLink.run(vote.source_id, vote.revision, vote.id, dossierId);
+    updateVote.run(dossierId, vote.id);
+  }
+  db.exec('ANALYZE votes; ANALYZE vote_dossiers;');
 }
 
 /** Install search keys on both full and overlay-only staged generations. */

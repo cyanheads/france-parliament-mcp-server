@@ -13,11 +13,14 @@ import { readAssemblee } from '../assemblee/read-assemblee.js';
 import { assembleeAmendmentLookup } from '../parliament/assemblee-amendment-lookup.js';
 import {
   amendmentColumns,
+  backfillAssembleeSeanceVotes,
   backfillVoteDossiers,
   finalizeGeneration,
   initializeAmendmentSearchIndexes,
   initializeSchema,
   insertBatch,
+  MIRROR_SCHEMA_VERSION,
+  migrateSenatTexts,
   rebuildAmendmentBaseNumberIndexes,
   rebuildSupersededAmendments,
   refreshAmendmentCoverage,
@@ -169,7 +172,7 @@ export async function buildGeneration(options: {
       primaryKey: 'key',
       columns: amendmentColumns,
       fts: ['search_text'],
-      version: 4,
+      version: MIRROR_SCHEMA_VERSION,
       migrations: [
         {
           version: 1,
@@ -189,6 +192,13 @@ export async function buildGeneration(options: {
           },
         },
         { version: 4, up: rebuildAmendmentGroupRoutes },
+        {
+          version: 5,
+          up(db) {
+            migrateSenatTexts(db);
+            backfillAssembleeSeanceVotes(db);
+          },
+        },
       ],
     }),
     syncLeaseTtlMs: 30 * 60 * 1000,
@@ -249,8 +259,24 @@ export async function buildGeneration(options: {
     await mirror.runSync({ mode: overlayOnly ? 'refresh' : 'init', signal });
     signal.throwIfAborted();
     const db = await mirror.raw();
-    if (overlayOnly) refreshAmendmentCoverage(db);
-    else finalizeGeneration(db);
+    if (overlayOnly) {
+      refreshAmendmentCoverage(db);
+      const scrutins = statuses.find((source) => source.source_id === 'an-scrutins');
+      if (scrutins) {
+        const unlinked =
+          db
+            .prepare<{ total: number }>(
+              "SELECT count(*) AS total FROM votes v WHERE v.chamber='assemblee' AND NOT EXISTS (SELECT 1 FROM vote_dossiers vd WHERE vd.chamber='assemblee' AND vd.vote_id=v.id)",
+            )
+            .get()?.total ?? 0;
+        const parsed: Record<string, unknown> = scrutins.skipped
+          ? JSON.parse(scrutins.skipped)
+          : {};
+        if (unlinked > 0) parsed.an_vote_without_dossier = unlinked;
+        else delete parsed.an_vote_without_dossier;
+        scrutins.skipped = JSON.stringify(parsed);
+      }
+    } else finalizeGeneration(db);
     const feed = statuses.find((source) => source.source_id === 'an-publication');
     if (!feed) throw new Error('Missing status for the Assemblée publication feed');
     const latest =

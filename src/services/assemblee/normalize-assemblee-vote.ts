@@ -25,6 +25,7 @@ import { addReference } from './normalize-assemblee-dossier.js';
 
 export interface AssembleeVoteLookup {
   dossierIds: ReadonlySet<string>;
+  dossiersBySeance: ReadonlyMap<string, ReadonlySet<string>>;
   dossiersByVote: ReadonlyMap<string, ReadonlySet<string>>;
   groupAtDate(memberId: string, date: string): string | null;
   groups: ReadonlyMap<string, { code: string; label: string | null }>;
@@ -68,6 +69,7 @@ export function normalizeAssembleeVote(
   const voteDate = date(scrutin.dateScrutin);
   const type = object(scrutin.typeVote);
   const typeCode = string(type.codeTypeVote);
+  const voteType = voteTypes.get(typeCode ?? '') ?? null;
   const outcome = string(object(scrutin.sort).code)?.toLowerCase();
   const dossierRef = uid(object(object(scrutin.objet).dossierLegislatif).dossierRef);
   const validDossierRef =
@@ -80,6 +82,14 @@ export function normalizeAssembleeVote(
     dossierLinks.set(linkedId, 'acte_vote_ref');
   }
   if (validDossierRef) dossierLinks.set(validDossierRef, 'dossier_ref');
+  if (dossierLinks.size === 0 && !dossierRef && voteType === 'ordinaire') {
+    const seanceRef = uid(scrutin.seanceRef);
+    const sittingDossiers = seanceRef ? lookup.dossiersBySeance.get(seanceRef) : undefined;
+    if (sittingDossiers?.size === 1) {
+      const [inferred] = sittingDossiers;
+      if (inferred) dossierLinks.set(inferred, 'seance_ref');
+    }
+  }
   const sortedLinks = [...dossierLinks.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const singleLink = sortedLinks.length === 1 ? sortedLinks[0] : undefined;
   const dossierId = singleLink ? singleLink[0] : null;
@@ -107,7 +117,7 @@ export function normalizeAssembleeVote(
       date: voteDate,
       title: string(scrutin.titre),
       outcome: outcome === 'adopté' ? 'adopted' : outcome === 'rejeté' ? 'rejected' : null,
-      vote_type: voteTypes.get(typeCode ?? '') ?? null,
+      vote_type: voteType,
       dossier_id: dossierId,
       vote_link: voteLink,
       official_url:

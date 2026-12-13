@@ -41,10 +41,14 @@ const keys = {
 };
 
 function url(field: string, relativeDirectory = '/') {
+  const trimmedDir = relativeDirectory.replace(/^\/+/, '');
+  const prefixed = trimmedDir
+    ? `\n    WHEN ${field} LIKE '${trimmedDir}%' THEN 'https://www.senat.fr/' || ${field}`
+    : '';
   return `CASE
     WHEN ${field} LIKE 'https://%' OR ${field} LIKE 'http://%' THEN ${field}
     WHEN ${field} LIKE '//%' THEN 'https:' || ${field}
-    WHEN ${field} LIKE '/%' THEN 'https://www.senat.fr' || ${field}
+    WHEN ${field} LIKE '/%' THEN 'https://www.senat.fr' || ${field}${prefixed}
     WHEN NULLIF(trim(${field}), '') IS NOT NULL THEN 'https://www.senat.fr${relativeDirectory}' || ${field}
   END`;
 }
@@ -304,15 +308,36 @@ function stageTimeline(input: SourceInput, created: string[]) {
 }
 
 function* doslegTexts(input: SourceInput): Generator<SourceBatch> {
+  const textUrl = url('t.texurl', '/leg/');
   yield* emit(
     input,
     'texts',
     `
     SELECT t.rowid AS cursor, 'dosleg:texte:' || t.texcod AS id, nullif(lower(l.signet), '') AS dossier_id,
-      CASE WHEN a.codass = 'S' AND NULLIF(t.texnum, '') IS NOT NULL AND t.sesann IS NOT NULL
-        THEN 'senat:' || t.sesann || ':' || t.texnum END AS public_id,
+      CASE
+        WHEN a.codass = 'S'
+          AND NULLIF(t.texnum, '') IS NOT NULL
+          AND t.texnum NOT GLOB '*[^0-9]*'
+          AND CAST(t.texnum AS INTEGER) > 0
+          AND NULLIF(t.sesann, '') IS NOT NULL
+          AND NOT (coalesce(t.typurl, '') = 'E' AND lower(coalesce(t.texurl, '')) NOT LIKE '%senat.fr%')
+        THEN CASE
+          WHEN (
+            (${textUrl}) LIKE 'https://www.senat.fr/leg/%'
+            AND (
+              lower(trim(substr(${textUrl}, 26))) LIKE 'tas%'
+              OR lower(trim(substr(${textUrl}, 26))) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]/ta*'
+            )
+          ) OR (
+            nullif(trim(t.texurl), '') IS NULL
+            AND t.oritxtcod IN ('2','6','7','8','9','11','27','31','34','40','42','43')
+          )
+          THEN 'senat:tas:' || t.sesann || ':' || t.texnum
+          ELSE 'senat:' || t.sesann || ':' || t.texnum
+        END
+      END AS public_id,
       nullif(t.texnum, '') AS number, substr(coalesce(t.txtoritxtdat, t.texdatsea), 1, 10) AS date,
-      coalesce(${primaryTitle}, o.oritxtlib) AS title, ${url('t.texurl', '/leg/')} AS official_url,
+      coalesce(${primaryTitle}, o.oritxtlib) AS title, ${textUrl} AS official_url,
       ${sourceDetail('t', 'texcod oritxtcod typtxtcod typurl lecassidt sesann orgcod url2 url3 url4 url2txt url3txt url4txt numerobis')} AS detail
     FROM sn_texte t LEFT JOIN sn_lecass a ON a.lecassidt = t.lecassidt
     LEFT JOIN sn_lecture r ON r.lecidt = a.lecidt LEFT JOIN sn_loi l ON l.loicod = r.loicod
@@ -323,7 +348,8 @@ function* doslegTexts(input: SourceInput): Generator<SourceBatch> {
     input,
     'texts',
     `
-    SELECT rowid AS cursor, 'dosleg:ancien:' || id AS id, 'senat:' || sesann || ':' || numero AS public_id,
+    SELECT rowid AS cursor, 'dosleg:ancien:' || id AS id,
+      CASE WHEN origine = 'TA' THEN 'senat:tas:' ELSE 'senat:' END || sesann || ':' || numero AS public_id,
       numero AS number, substr(date_effet, 1, 10) AS date,
       trim(coalesce(type_texte || ' ', '') || coalesce(libelle, '')) AS title, ${url('fichier', '/leg/')} AS official_url,
       ${sourceDetail('a', 'id origine sesann rectifie lecture statut urgence article_type type_texte fichier')} AS detail

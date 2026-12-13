@@ -26,6 +26,68 @@ import {
 
 let dir: string;
 const signal = new AbortController().signal;
+const expectedDoslegTexts = [
+  {
+    id: 'dosleg:ancien:119580000',
+    public_id: 'senat:tas:1958:0',
+    official_url: 'https://www.senat.fr/leg/1958-1959/ta1958_1959_0000.pdf',
+  },
+  {
+    id: 'dosleg:ancien:119720312',
+    public_id: 'senat:1972:312',
+    official_url: 'https://www.senat.fr/leg/1972-1973/i1972_1973_0312.pdf',
+  },
+  {
+    id: 'dosleg:texte:40',
+    public_id: 'senat:2026:17',
+    official_url: 'https://www.senat.fr/leg/pjl26-017.html',
+  },
+  {
+    id: 'dosleg:texte:41',
+    public_id: 'senat:tas:2026:17',
+    official_url: 'https://www.senat.fr/leg/tas26-017.html',
+  },
+  {
+    id: 'dosleg:texte:42',
+    public_id: 'senat:tas:1995:42',
+    official_url: 'https://www.senat.fr/leg/1995-1996/ta1995_1996_0042.pdf',
+  },
+  {
+    id: 'dosleg:texte:43',
+    public_id: 'senat:tas:1996:41',
+    official_url: null,
+  },
+  {
+    id: 'dosleg:texte:44',
+    public_id: 'senat:1998:141',
+    official_url: 'https://www.senat.fr/leg/pjl98-141.html',
+  },
+  {
+    id: 'dosleg:texte:45',
+    public_id: null,
+    official_url: 'https://www.assemblee-nationale.fr/11/ta/ta0048.asp',
+  },
+  {
+    id: 'dosleg:texte:46',
+    public_id: null,
+    official_url: 'https://www.senat.fr/leg/ppl20-000.html',
+  },
+  {
+    id: 'dosleg:texte:47',
+    public_id: null,
+    official_url: null,
+  },
+  {
+    id: 'dosleg:texte:48',
+    public_id: 'senat:tas:2026:18',
+    official_url: 'https://www.senat.fr/leg/tas26-018.html',
+  },
+  {
+    id: 'dosleg:texte:49',
+    public_id: 'senat:tas:2026:22',
+    official_url: 'https://www.senat.fr/leg/tas26-022.html',
+  },
+];
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'frparl-ingest-'));
@@ -116,6 +178,16 @@ it('publishes cross-chamber joins and preserves the last good generation between
       db.prepare("SELECT dossier_id,vote_link FROM votes WHERE id='VTANR5L17V1'").get(),
     ).toEqual({ dossier_id: 'DLR5L17N17', vote_link: 'acte_vote_ref' });
     expect(
+      db.prepare("SELECT dossier_id,vote_link FROM votes WHERE id='VTANR5L17V2'").get(),
+    ).toEqual({ dossier_id: 'DLR5L17N17', vote_link: 'seance_ref' });
+    expect(
+      db
+        .prepare(
+          "SELECT id,public_id,official_url FROM texts WHERE chamber='senat' AND id LIKE 'dosleg:%' ORDER BY id",
+        )
+        .all(),
+    ).toEqual(expectedDoslegTexts);
+    expect(
       db
         .prepare(
           'SELECT chamber,vote_id,dossier_id,vote_link FROM vote_dossiers ORDER BY chamber,vote_id,dossier_id',
@@ -127,6 +199,12 @@ it('publishes cross-chamber joins and preserves the last good generation between
         vote_id: 'VTANR5L17V1',
         dossier_id: 'DLR5L17N17',
         vote_link: 'acte_vote_ref',
+      },
+      {
+        chamber: 'assemblee',
+        vote_id: 'VTANR5L17V2',
+        dossier_id: 'DLR5L17N17',
+        vote_link: 'seance_ref',
       },
       {
         chamber: 'senat',
@@ -286,7 +364,7 @@ it('publishes cross-chamber joins and preserves the last good generation between
   await withSnapshot((db) => {
     expect(hasAmendmentSearchIndexes(db)).toBe(true);
     expect(db.prepare('SELECT MAX(version) AS version FROM schema_version').get()).toEqual({
-      version: 4,
+      version: 5,
     });
     expect(
       db.prepare("SELECT alias,code FROM amendment_group_routes WHERE alias='GEX-AMELI'").all(),
@@ -303,6 +381,12 @@ it('publishes cross-chamber joins and preserves the last good generation between
         vote_id: 'VTANR5L17V1',
         dossier_id: 'DLR5L17N17',
         vote_link: 'acte_vote_ref',
+      },
+      {
+        chamber: 'assemblee',
+        vote_id: 'VTANR5L17V2',
+        dossier_id: 'DLR5L17N17',
+        vote_link: 'seance_ref',
       },
       {
         chamber: 'senat',
@@ -550,3 +634,136 @@ it('rejects vote_dossiers rows with dangling vote or dossier parent keys during 
     }),
   ).rejects.toThrow('Invalid parent relationship in vote_dossiers');
 });
+
+it('upgrades v4 snapshots via migration v5 on overlay-only refresh without re-downloading archives', async () => {
+  const exports = sourceExports();
+  let downloads = 0;
+  vi.stubGlobal('fetch', async (request: string, init: RequestInit) => {
+    const url = new URL(request);
+    for (const sourceId of Object.keys(exports) as (keyof typeof exports)[]) {
+      const { dataset, url: sourceUrl } = sources[sourceId];
+      const data = exports[sourceId];
+      if (sourceId.startsWith('an-') && `${url.origin}${url.pathname}` === dataset) {
+        const md5 = createHash('md5').update(data).digest('hex');
+        return new Response(
+          `<h4>MD5</h4><p>${md5}</p><table><tr><td><code>identifier</code></td><td>${basename(sourceUrl)}</td></tr><tr><td><code>date</code></td><td>2026-10-04 09:00:00</td></tr></table>`,
+        );
+      }
+      if (`${url.origin}${url.pathname}` === sourceUrl) {
+        const etag = '"v4-fixture"';
+        if (new Headers(init.headers).get('if-none-match') === etag)
+          return new Response(null, { status: 304 });
+        downloads++;
+        return new Response(Uint8Array.from(data), { headers: { etag } });
+      }
+    }
+    throw Error(`Unexpected fixture URL ${url.href}`);
+  });
+
+  await runMirrorCommand('mirror:init', signal, dir);
+  const initial = await readSourceStatus(dir);
+  const downloadsAfterInit = downloads;
+
+  // Downgrade active generation to a v4 snapshot with legacy text public_ids, /leg/leg/ URLs, and unlinked Assemblée ordinary/non-ordinary votes.
+  const v4Path = join(dir, 'generations', `${initial.generation}.sqlite`);
+  const v4 = (await sqliteOpener())(v4Path, false);
+  try {
+    v4.exec(`
+      UPDATE texts SET public_id='senat:2026:17' WHERE id='dosleg:texte:41';
+      UPDATE texts SET public_id='senat:1995:42' WHERE id='dosleg:texte:42';
+      UPDATE texts SET public_id='senat:1996:41' WHERE id='dosleg:texte:43';
+      UPDATE texts SET public_id='senat:1997:48' WHERE id='dosleg:texte:45';
+      UPDATE texts SET public_id='senat:2020:0' WHERE id='dosleg:texte:46';
+      UPDATE texts SET public_id='senat:2021:-1' WHERE id='dosleg:texte:47';
+      UPDATE texts SET public_id='senat:2026:18', official_url='https://www.senat.fr/leg/leg/tas26-018.html' WHERE id='dosleg:texte:48';
+      UPDATE texts SET public_id='senat:2026:22' WHERE id='dosleg:texte:49';
+      UPDATE texts SET public_id='senat:1958:0' WHERE id='dosleg:ancien:119580000';
+      UPDATE texts SET official_url='https://www.senat.fr/leg/leg/1972-1973/i1972_1973_0312.pdf' WHERE id='dosleg:ancien:119720312';
+      UPDATE source_status SET skipped='{"an_vote_without_dossier":5}' WHERE source_id='an-scrutins';
+      DELETE FROM vote_dossiers WHERE chamber='assemblee' AND vote_id='VTANR5L17V2';
+      UPDATE votes SET dossier_id=NULL, vote_link=NULL WHERE chamber='assemblee' AND id='VTANR5L17V2';
+      INSERT INTO dossiers(source_id,revision,chamber,id,title) VALUES
+        ('an-dossiers','v1','assemblee','DLR5L17N18','Dossier partagé'),
+        ('an-dossiers','v1','assemblee','DLR5L17N19','Dossier CMP');
+      INSERT INTO dossier_events(source_id,revision,chamber,dossier_id,event_id,ordinal,code,detail) VALUES
+        ('an-dossiers','v1','assemblee','DLR5L17N17','L17-SHARED-1',10,'AN21-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDSSHARED"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N18','L17-SHARED-2',0,'AN21-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDSSHARED"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N19','L17-CMP',0,'CMP-DEBATS-AN-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDSCMP"}');
+      INSERT INTO votes(source_id,revision,chamber,id,number,date,title,outcome,vote_type,dossier_id,vote_link,detail) VALUES
+        ('an-scrutins','v1','assemblee','VTANR5L17V3','3','2026-10-03','Vote solennel unique','adopted','solennel',NULL,NULL,'{"seanceRef":"RUANR5L17S2026IDS17","objet":{"dossierLegislatif":null}}'),
+        ('an-scrutins','v1','assemblee','VTANR5L17V4','4','2026-10-03','Vote ordinaire séance partagée','adopted','ordinaire',NULL,NULL,'{"seanceRef":"RUANR5L17S2026IDSSHARED","objet":{"dossierLegislatif":null}}'),
+        ('an-scrutins','v1','assemblee','VTANR5L17V5','5','2026-10-03','Vote ordinaire CMP','adopted','ordinaire',NULL,NULL,'{"seanceRef":"RUANR5L17S2026IDSCMP","objet":{"dossierLegislatif":null}}'),
+        ('an-scrutins','v1','assemblee','VTANR5L17V6','6','2026-10-03','Vote censure unique','rejected','censure',NULL,NULL,'{"seanceRef":"RUANR5L17S2026IDS17","objet":{"dossierLegislatif":null}}');
+      INSERT INTO dossiers_fts(dossiers_fts) VALUES ('rebuild');
+      INSERT INTO votes_fts(votes_fts) VALUES ('rebuild');
+      UPDATE schema_version SET version=4;
+    `);
+    expect(hasAmendmentSearchIndexes(v4)).toBe(false);
+  } finally {
+    v4.close();
+  }
+
+  await runMirrorCommand('mirror:refresh', signal, dir);
+  const v5 = await readSourceStatus(dir);
+  expect(v5.generation).not.toBe(initial.generation);
+  expect(downloads).toBe(downloadsAfterInit);
+
+  await withSnapshot((db) => {
+    expect(hasAmendmentSearchIndexes(db)).toBe(true);
+    expect(db.prepare('SELECT MAX(version) AS version FROM schema_version').get()).toEqual({
+      version: 5,
+    });
+    expect(
+      db
+        .prepare("SELECT id,public_id,official_url FROM texts WHERE chamber='senat' ORDER BY id")
+        .all(),
+    ).toEqual([
+      { id: 'ameli:60', public_id: 'senat:2026:17', official_url: null },
+      ...expectedDoslegTexts,
+    ]);
+    expect(
+      db
+        .prepare("SELECT id,dossier_id,vote_link FROM votes WHERE chamber='assemblee' ORDER BY id")
+        .all(),
+    ).toEqual([
+      { id: 'VTANR5L17V1', dossier_id: 'DLR5L17N17', vote_link: 'acte_vote_ref' },
+      { id: 'VTANR5L17V2', dossier_id: 'DLR5L17N17', vote_link: 'seance_ref' },
+      { id: 'VTANR5L17V3', dossier_id: null, vote_link: null },
+      { id: 'VTANR5L17V4', dossier_id: null, vote_link: null },
+      { id: 'VTANR5L17V5', dossier_id: 'DLR5L17N19', vote_link: 'seance_ref' },
+      { id: 'VTANR5L17V6', dossier_id: null, vote_link: null },
+    ]);
+    expect(
+      db
+        .prepare(
+          "SELECT vote_id,dossier_id,vote_link FROM vote_dossiers WHERE chamber='assemblee' ORDER BY vote_id,dossier_id",
+        )
+        .all(),
+    ).toEqual([
+      { vote_id: 'VTANR5L17V1', dossier_id: 'DLR5L17N17', vote_link: 'acte_vote_ref' },
+      { vote_id: 'VTANR5L17V2', dossier_id: 'DLR5L17N17', vote_link: 'seance_ref' },
+      { vote_id: 'VTANR5L17V5', dossier_id: 'DLR5L17N19', vote_link: 'seance_ref' },
+    ]);
+    const skippedRow = db
+      .prepare<{ skipped: string | null }>(
+        "SELECT skipped FROM source_status WHERE source_id='an-scrutins'",
+      )
+      .get();
+    expect(JSON.parse(skippedRow?.skipped ?? '{}')).toEqual({
+      an_anonymous_vote_group: 2,
+      an_orphan_vote_position: 1,
+      an_vote_without_dossier: 3,
+    });
+    return true;
+  }, dir).then((ok) => expect(ok).toBe(true));
+
+  // Old v4 file stays untouched, and a follow-up refresh with no changes is a no-op.
+  const v4Check = (await sqliteOpener())(v4Path, true);
+  try {
+    expect(hasAmendmentSearchIndexes(v4Check)).toBe(false);
+  } finally {
+    v4Check.close();
+  }
+  await runMirrorCommand('mirror:refresh', signal, dir);
+  expect((await readSourceStatus(dir)).generation).toBe(v5.generation);
+}, 30_000);

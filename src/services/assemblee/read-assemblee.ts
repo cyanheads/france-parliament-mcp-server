@@ -3,6 +3,7 @@
  * @module services/assemblee/read-assemblee
  */
 import { zipEntries } from '../parliament/archives.js';
+import { assembleeDossiersBySeance } from '../parliament/schema.js';
 import {
   batch,
   type SourceBatch,
@@ -96,6 +97,7 @@ function voteLookup(input: SourceInput): AssembleeVoteLookup {
       else dossiersByVote.set(voteId, new Set([event.dossier_id]));
     }
   }
+  const dossiersBySeance = assembleeDossiersBySeance(input.db, dossierIds);
   type Span = {
     member_id: string;
     organ_id: string;
@@ -115,6 +117,7 @@ function voteLookup(input: SourceInput): AssembleeVoteLookup {
     groups,
     memberIds,
     dossierIds,
+    dossiersBySeance,
     dossiersByVote,
     groupAtDate(memberId, voteDate) {
       const ids = new Set(

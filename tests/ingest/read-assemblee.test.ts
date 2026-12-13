@@ -539,3 +539,176 @@ it('links multi-dossier censure votes in vote_dossiers without dropping conflict
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('infers ordinary Assemblée vote links via unique DiscussionSeancePublique_Type reunionRef without overriding official links or non-ordinary votes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'frparl-assemblee-seance-ref-'));
+  const db = (await sqliteOpener())(':memory:', false);
+  try {
+    db.exec(
+      `CREATE TABLE amendments (${Object.entries(amendmentColumns)
+        .map(([column, type]) => `"${column}" ${type}`)
+        .join(',')});`,
+    );
+    initializeSchema(db);
+    db.exec(`
+      INSERT INTO dossiers(source_id,revision,chamber,id,title) VALUES
+        ('an-dossiers','v1','assemblee','DLR5L17N51670','Droit à l aide à mourir'),
+        ('an-dossiers','v1','assemblee','DLR5L17N55223','Texte CMP'),
+        ('an-dossiers','v1','assemblee','DLR5L17N52918','Motion 1'),
+        ('an-dossiers','v1','assemblee','DLR5L17N52919','Motion 2');
+      INSERT INTO dossier_events(source_id,revision,chamber,dossier_id,event_id,ordinal,code,detail) VALUES
+        ('an-dossiers','v1','assemblee','DLR5L17N51670','L17-S1',0,'AN2-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDS30307"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N51670','L17-S2',1,'AN2-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":{"#text":"ruanr5l17s2026ids30307"}}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N55223','L17-CMP',0,'CMP-DEBATS-AN-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2027IDS31064"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N52918','L17-SH1',0,'AN21-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDS29869"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N52919','L17-SH2',0,'AN21-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDS29869"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N51670','L17-COM',2,'AN1-COM-FOND-REUNION','{"@xsi:type":"DiscussionCommission_Type","reunionRef":"RUANR5L17S2026IDS90001"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N51670','L17-DEC',3,'AN1-DEBATS-DEC','{"@xsi:type":"Decision_Type","reunionRef":"RUANR5L17S2026IDS90002"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N99999','L17-ORPHAN',0,'AN1-DEBATS-SEANCE','{"@xsi:type":"DiscussionSeancePublique_Type","reunionRef":"RUANR5L17S2026IDS90003"}'),
+        ('an-dossiers','v1','assemblee','DLR5L17N55223','L17-VREF',1,'AN1-DEBATS-DEC','{"@xsi:type":"Decision_Type","voteRefs":{"voteRef":"VTANR5L17V5809"}}');
+    `);
+
+    const makeScrutin = (
+      uid: string,
+      numero: string,
+      codeTypeVote: string | null,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      scrutin: {
+        uid,
+        numero,
+        legislature: '17',
+        dateScrutin: '2026-02-19',
+        ...(codeTypeVote ? { typeVote: { codeTypeVote, libelleTypeVote: codeTypeVote } } : {}),
+        sort: { code: 'rejeté' },
+        titre: `Scrutin ${numero}`,
+        objet: { dossierLegislatif: null },
+        ...extra,
+      },
+    });
+
+    const path = join(dir, 'Scrutins.json.zip');
+    await writeFile(
+      path,
+      jsonArchive({
+        'json/VTANR5L17V5579.json': makeScrutin('VTANR5L17V5579', '5579', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+        }),
+        'json/VTANR5L17V5800.json': makeScrutin('VTANR5L17V5800', '5800', 'SPO', {
+          seanceRef: { '#text': 'ruanr5l17s2027ids31064' },
+        }),
+        'json/VTANR5L17V5801.json': makeScrutin('VTANR5L17V5801', '5801', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS29869',
+        }),
+        'json/VTANR5L17V5802.json': makeScrutin('VTANR5L17V5802', '5802', 'SPS', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+        }),
+        'json/VTANR5L17V5803.json': makeScrutin('VTANR5L17V5803', '5803', 'MOC', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+        }),
+        'json/VTANR5L17V5804.json': makeScrutin('VTANR5L17V5804', '5804', 'AUTRE', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+        }),
+        'json/VTANR5L17V5805.json': makeScrutin('VTANR5L17V5805', '5805', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS90001',
+        }),
+        'json/VTANR5L17V5806.json': makeScrutin('VTANR5L17V5806', '5806', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS90002',
+        }),
+        'json/VTANR5L17V5807.json': makeScrutin('VTANR5L17V5807', '5807', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS90003',
+        }),
+        'json/VTANR5L17V5808.json': makeScrutin('VTANR5L17V5808', '5808', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+          objet: { dossierLegislatif: { dossierRef: 'DLR5L17N55223' } },
+        }),
+        'json/VTANR5L17V5809.json': makeScrutin('VTANR5L17V5809', '5809', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+        }),
+        'json/VTANR5L17V5810.json': makeScrutin('VTANR5L17V5810', '5810', 'SPO', {
+          seanceRef: 'RUANR5L17S2026IDS30307',
+          objet: { dossierLegislatif: { dossierRef: 'DLR5L16N99999' } },
+        }),
+      }),
+    );
+
+    const votes: SourceRow<'votes'>[] = [];
+    const voteDossiers: SourceRow<'vote_dossiers'>[] = [];
+    const skips = new Map<string, number>();
+    for await (const b of readAssemblee({
+      sourceId: 'an-scrutins',
+      revision: 'fixture',
+      path,
+      db,
+      signal: new AbortController().signal,
+      skip(reason, count = 1) {
+        skips.set(reason, (skips.get(reason) ?? 0) + count);
+      },
+    })) {
+      if (b.table === 'votes') votes.push(...b.rows);
+      if (b.table === 'vote_dossiers') voteDossiers.push(...b.rows);
+    }
+
+    const byId = new Map(votes.map((row) => [row.id, row]));
+    expect(byId.get('VTANR5L17V5579')).toMatchObject({
+      dossier_id: 'DLR5L17N51670',
+      vote_link: 'seance_ref',
+    });
+    expect(byId.get('VTANR5L17V5800')).toMatchObject({
+      dossier_id: 'DLR5L17N55223',
+      vote_link: 'seance_ref',
+    });
+    expect(byId.get('VTANR5L17V5808')).toMatchObject({
+      dossier_id: 'DLR5L17N55223',
+      vote_link: 'dossier_ref',
+    });
+    expect(byId.get('VTANR5L17V5809')).toMatchObject({
+      dossier_id: 'DLR5L17N55223',
+      vote_link: 'acte_vote_ref',
+    });
+    for (const unlinked of [
+      'VTANR5L17V5801',
+      'VTANR5L17V5802',
+      'VTANR5L17V5803',
+      'VTANR5L17V5804',
+      'VTANR5L17V5805',
+      'VTANR5L17V5806',
+      'VTANR5L17V5807',
+      'VTANR5L17V5810',
+    ]) {
+      expect(byId.get(unlinked), unlinked).toMatchObject({ dossier_id: null, vote_link: null });
+    }
+
+    expect(voteDossiers).toEqual([
+      {
+        vote_id: 'VTANR5L17V5579',
+        chamber: 'assemblee',
+        dossier_id: 'DLR5L17N51670',
+        vote_link: 'seance_ref',
+      },
+      {
+        vote_id: 'VTANR5L17V5800',
+        chamber: 'assemblee',
+        dossier_id: 'DLR5L17N55223',
+        vote_link: 'seance_ref',
+      },
+      {
+        vote_id: 'VTANR5L17V5808',
+        chamber: 'assemblee',
+        dossier_id: 'DLR5L17N55223',
+        vote_link: 'dossier_ref',
+      },
+      {
+        vote_id: 'VTANR5L17V5809',
+        chamber: 'assemblee',
+        dossier_id: 'DLR5L17N55223',
+        vote_link: 'acte_vote_ref',
+      },
+    ]);
+    expect(skips.get('an_orphan_vote_dossier_ref')).toBe(1);
+    expect(skips.get('an_vote_without_dossier')).toBe(8);
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
