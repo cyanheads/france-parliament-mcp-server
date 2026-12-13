@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-13
+
+Link unlinked ordinary Assemblée votes by sitting, separate adopted Sénat text IDs, add compact dossier timelines, amendment sections, dissent evaluability counts, and reference code lookup.
+
 ## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-10
 
 Count filtered amendments across pages and compare parliamentary groups across roll calls.
