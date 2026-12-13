@@ -286,4 +286,140 @@ describe('live amendment detail', () => {
       }
     },
   );
+
+  it('applies sections projection consistently to live-fetched Assemblée amendments and continuation', async () => {
+    const http = createFetchMock([
+      {
+        match: url(liveId),
+        respond: () =>
+          Response.json({
+            amendement: {
+              uid: liveId,
+              texteLegislatifRef: 'PRJLANR5L17B0100',
+              identification: { numeroLong: '1064' },
+              signataires: {
+                auteur: { typeAuteur: 'Député', acteurRef: 'PA10', groupePolitiqueRef: 'PO10' },
+                cosignataires: { acteurRef: ['PA11'] },
+              },
+              discussionCommune: { idDiscussion: '7777' },
+              corps: {
+                contenuAuteur: {
+                  dispositif: '<p>Alin&#233;a&nbsp;1</p>',
+                  exposeSommaire: '<p>Expos&#233;</p>',
+                },
+              },
+            },
+          }),
+      },
+    ]);
+    http.install();
+    try {
+      const textOnly = await runToolContract(getAmendmentTool, {
+        ids: [liveId],
+        sections: ['text'],
+      });
+      expect(textOnly.isError).toBeFalsy();
+      const textItem = (textOnly.structuredContent as { items: Record<string, unknown>[] })
+        .items[0];
+      expect(textItem).toMatchObject({
+        id: liveId,
+        number: '1064',
+        dispositif: '<p>Alinéa\u00a01</p>',
+        expose: '<p>Exposé</p>',
+        source: expect.objectContaining({ dataset_url: url(liveId) }),
+      });
+      for (const omitted of ['signers', 'relations', 'votes', 'signataires', 'corps', 'pdf_url']) {
+        expect(textItem).not.toHaveProperty(omitted);
+      }
+      const textRendered = textOnly.content[0];
+      if (textRendered?.type !== 'text') throw new Error('Expected text block.');
+      const textJson = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/.exec(textRendered.text)?.[2];
+      if (!textJson) throw new Error('Expected fenced JSON.');
+      const { notice: _tNotice, ...textDomain } = textOnly.structuredContent as Record<
+        string,
+        unknown
+      >;
+      expect(JSON.parse(textJson)).toEqual(textDomain);
+      expect(textRendered.text).not.toContain('.pdf');
+      expect(textRendered.text).toContain(url(liveId));
+
+      vi.setSystemTime(Date.now() + 2_000);
+      const votesOnly = await runToolContract(getAmendmentTool, {
+        ids: [liveId],
+        sections: ['votes'],
+      });
+      expect(votesOnly.isError).toBeFalsy();
+      const votesItem = (votesOnly.structuredContent as { items: Record<string, unknown>[] })
+        .items[0];
+      expect(votesItem).toMatchObject({
+        id: liveId,
+        votes: [],
+        source: expect.objectContaining({ dataset_url: url(liveId) }),
+      });
+      for (const omitted of ['dispositif', 'expose', 'signers', 'relations', 'signataires']) {
+        expect(votesItem).not.toHaveProperty(omitted);
+      }
+
+      vi.setSystemTime(Date.now() + 2_000);
+      const baseOnly = await runToolContract(getAmendmentTool, {
+        ids: [liveId],
+        sections: [],
+      });
+      expect(baseOnly.isError).toBeFalsy();
+      const baseItem = (baseOnly.structuredContent as { items: Record<string, unknown>[] })
+        .items[0];
+      expect(baseItem).toMatchObject({
+        id: liveId,
+        author: 'Émile Anaïs',
+        cosigner_count: 1,
+        source: expect.objectContaining({ dataset_url: url(liveId) }),
+      });
+      for (const omitted of [
+        'dispositif',
+        'expose',
+        'signers',
+        'relations',
+        'votes',
+        'signataires',
+        'pdf_url',
+      ]) {
+        expect(baseItem).not.toHaveProperty(omitted);
+      }
+
+      vi.setSystemTime(Date.now() + 2_000);
+      const detailAndSigners = await runToolContract(getAmendmentTool, {
+        ids: [liveId],
+        sections: ['signers', 'relations', 'detail'],
+      });
+      expect(detailAndSigners.isError).toBeFalsy();
+      const detailItem = (
+        detailAndSigners.structuredContent as { items: Record<string, unknown>[] }
+      ).items[0];
+      expect(detailItem).toMatchObject({
+        id: liveId,
+        pdf_url: `https://www.assemblee-nationale.fr/dyn/17/amendements/${liveId}.pdf`,
+        signers: [
+          expect.objectContaining({ member_id: 'PA10' }),
+          expect.objectContaining({ member_id: 'PA11' }),
+        ],
+        relations: [expect.objectContaining({ kind: 'discussion_commune', related_id: '7777' })],
+      });
+      expect(detailItem).not.toHaveProperty('dispositif');
+      expect(detailItem).not.toHaveProperty('expose');
+      expect(detailItem).not.toHaveProperty('votes');
+      expect(JSON.stringify(detailAndSigners.content)).toContain('.pdf');
+
+      vi.setSystemTime(Date.now() + 2_000);
+      const overflow = await runToolContract(getAmendmentTool, {
+        ids: [liveId, ...Array.from({ length: 10 }, (_, i) => `senat:amd:${i + 1}`)],
+        sections: ['text'],
+      });
+      expect(overflow.structuredContent).toHaveProperty('continuation', {
+        tool: 'frparl_get_amendment',
+        args: { ids: ['senat:amd:10'], sections: ['text'] },
+      });
+    } finally {
+      http.restore();
+    }
+  });
 });

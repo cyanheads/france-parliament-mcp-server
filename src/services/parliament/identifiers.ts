@@ -12,7 +12,7 @@ export const identifierGuide = {
   vote: 'Assemblée VTANR UID, scrYYYY-N, or official roll-call URL (Assemblée /dyn/<legislature>/scrutins/<number>, Sénat /scrutin-public/YYYY/scrYYYY-N.html).',
   amendment:
     'Assemblée AMANR UID, official Assemblée amendment URL (/dyn/<legislature>/amendements/AMANR…), or senat:amd:<numeric amendment ID>. Filed amendment numbers and Sénat amendment URLs alone are ambiguous.',
-  text: 'Assemblée document UID or senat:YYYY:<text number>, with YYYY the start of the deposit session.',
+  text: 'Assemblée document UID or Sénat deposited/commission senat:YYYY:<text number> (with YYYY the start of the deposit session; leading zeros on Sénat numbers are normalized, while adopted texts senat:tas:YYYY:<number> are not amendable).',
 };
 
 export function invalid(field: string, message: string, hint?: string): never {
@@ -67,6 +67,68 @@ function parseAssembleeAmendmentUid(
   return { id: upper, legislature: prefix[1] };
 }
 const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
+const assembleeDocumentUid =
+  /^(?:PRJL|PION|RAPP|TA|AVIS|DECL|MION|ETDI|RINF|RION|MTRG|NLET)(?:AN|SN)R\d/i;
+
+function isBareMemberId(value: string): boolean {
+  return /^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value));
+}
+
+function stripLeadingZeros(digits: string): string {
+  return digits.replace(/^0+(?=\d)/, '');
+}
+
+/** Validate a bare Sénat text number and strip leading zeros while keeping "0" intact. */
+export function senatTextNumber(value: string): string {
+  if (!/^\d+$/.test(value))
+    invalid('text_number', 'Use the Sénat text number without its session.');
+  return stripLeadingZeros(value);
+}
+
+/** Normalize an Assemblée document UID or Sénat deposited/commission text ID, rejecting wrong-family IDs. */
+export function textId(value: string): string {
+  if (/^senat:tas:/i.test(value))
+    invalid(
+      'text_id',
+      'Sénat adopted text IDs (senat:tas:YYYY:<number>) are published outcomes and do not carry amendments.',
+      'Use the reading’s deposited or commission senat:YYYY:<number> text ID from frparl_get_dossier with sections ["texts"].',
+    );
+  if (/^senat:amd:/i.test(value))
+    invalid(
+      'text_id',
+      'Expected a text ID, not a Sénat amendment ID.',
+      'Use frparl_get_amendment for amendment IDs, or supply an Assemblée document UID or senat:YYYY:<number> text ID.',
+    );
+  const senatMatch = /^senat:(\d{4}):(\d+)$/i.exec(value);
+  if (senatMatch?.[1] && senatMatch[2])
+    return `senat:${senatMatch[1]}:${stripLeadingZeros(senatMatch[2])}`;
+  if (/^DLR\d/i.test(value))
+    invalid(
+      'text_id',
+      'Expected a text ID, not a legislative dossier ID.',
+      'Pass this ID in dossier_id, or call frparl_get_dossier and use a texts[].public_id value in text_id.',
+    );
+  if (/^AMANR\d/i.test(value))
+    invalid(
+      'text_id',
+      'Expected a text ID, not an Assemblée amendment ID.',
+      'Use frparl_get_amendment for amendment IDs, or supply an Assemblée document UID or senat:YYYY:<number> text ID.',
+    );
+  if (/^VTANR\d/i.test(value) || /^scr\d{4}-\d+$/i.test(value))
+    invalid(
+      'text_id',
+      'Expected a text ID, not a roll-call vote ID.',
+      'Use frparl_get_vote for vote IDs, or supply an Assemblée document UID or senat:YYYY:<number> text ID.',
+    );
+  if (isBareMemberId(value))
+    invalid(
+      'text_id',
+      'Expected a text ID, not a member ID.',
+      'Pass this ID in author_id or use frparl_get_member, or supply an Assemblée document UID or senat:YYYY:<number> text ID.',
+    );
+  if (/^[A-Z]+\d[A-Z0-9-]*$/i.test(value)) return value.toUpperCase();
+  return invalidIdentifier('text_id', 'Provide an Assemblée document UID or senat:YYYY:number.');
+}
 
 export function memberId(value: string): string {
   const url = officialUrl(value, 'member_id');
@@ -76,8 +138,7 @@ export function memberId(value: string): string {
       : /^\/dyn\/deputes\/(PA\d+)\/?$/i;
     const match = path.exec(url.pathname);
     if (match?.[1]) return match[1].toUpperCase();
-  } else if (/^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value)))
-    return value.toUpperCase();
+  } else if (isBareMemberId(value)) return value.toUpperCase();
   return invalidIdentifier('member_id', identifierGuide.member);
 }
 
@@ -139,6 +200,30 @@ export function dossierId(db: SqliteHandle, value: string): string {
     }
   } else {
     if (/^DLR5L\d+N\d+$/i.test(value)) return value.toUpperCase();
+    if (/^AMANR/i.test(value) || /^senat:amd:/i.test(value))
+      invalid(
+        'dossier_id',
+        'Expected a dossier ID, not an amendment ID.',
+        'Use frparl_get_amendment for amendment IDs, or supply a dossier ID from frparl_search_dossiers.',
+      );
+    if (/^VTANR/i.test(value) || /^scr\d{4}-\d+$/i.test(value))
+      invalid(
+        'dossier_id',
+        'Expected a dossier ID, not a roll-call vote ID.',
+        'Use frparl_get_vote for vote IDs, or supply a dossier ID from frparl_search_dossiers.',
+      );
+    if (isBareMemberId(value))
+      invalid(
+        'dossier_id',
+        'Expected a dossier ID, not a member ID.',
+        'Use member_id, author_id, or frparl_get_member for member IDs, or supply a dossier ID from frparl_search_dossiers.',
+      );
+    if (/^senat:/i.test(value) || assembleeDocumentUid.test(value))
+      invalid(
+        'dossier_id',
+        'Expected a dossier ID, not a text ID.',
+        'Use text_id in frparl_search_amendments for text IDs, or supply a dossier ID from frparl_search_dossiers.',
+      );
     if (/^[a-z][\w-]*$/i.test(value) && !/^DLR/i.test(value)) return value.toLowerCase();
   }
   return invalidIdentifier('dossier_id', identifierGuide.dossier);

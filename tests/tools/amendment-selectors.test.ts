@@ -1,7 +1,10 @@
 /** @fileoverview Exact amendment discovery and reciprocal links on published snapshots. */
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it } from 'vitest';
 import { getAmendmentTool } from '../../src/mcp-server/tools/definitions/get-amendment.tool.js';
+import { getDossierTool } from '../../src/mcp-server/tools/definitions/get-dossier.tool.js';
 import { getVoteTool } from '../../src/mcp-server/tools/definitions/get-vote.tool.js';
 import { searchAmendmentsTool } from '../../src/mcp-server/tools/definitions/search-amendments.tool.js';
 import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
@@ -10,7 +13,11 @@ import {
   baseAmendmentNumber,
   senatRevisionSuffixes,
 } from '../../src/services/parliament/amendment-number.js';
-import { rebuildSupersededAmendments } from '../../src/services/parliament/schema.js';
+import { dossierId } from '../../src/services/parliament/identifiers.js';
+import {
+  amendmentColumns,
+  rebuildSupersededAmendments,
+} from '../../src/services/parliament/schema.js';
 import { rebuildAmendmentGroupSpans } from '../../src/services/senat/amendment-groups.js';
 import { editToolSnapshot, toolSnapshot } from '../helpers/tool-snapshot.js';
 
@@ -641,4 +648,373 @@ it('leaves scripting-enabled noscript and double-escaped script intact', async (
   const block = result.content[0];
   if (block?.type !== 'text') throw new Error('Expected text content.');
   expect(block.text).toContain(JSON.stringify(expected));
+});
+
+it('characterizes existing valid dossier and text identifier transformations', async () => {
+  await editToolSnapshot((db) => {
+    for (const [input, expected] of [
+      ['pjl25-122', 'pjl25-122'],
+      ['PJL25-122', 'pjl25-122'],
+      ['ppl25-324', 'ppl25-324'],
+      ['plfss2026', 'plfss2026'],
+      ['pjlf2007', 'pjlf2007'],
+      ['parquet', 'parquet'],
+      ['PARQUET', 'parquet'],
+      ['s81820347', 's81820347'],
+      ['p96-317', 'p96-317'],
+      ['DLR5L17N10', 'DLR5L17N10'],
+      ['dlr5l17n10', 'DLR5L17N10'],
+      ['https://www.senat.fr/dossier-legislatif/PJL24-100.html', 'pjl24-100'],
+      ['https://www.assemblee-nationale.fr/dyn/17/dossiers/DLR5L17N10', 'DLR5L17N10'],
+      ['https://www.assemblee-nationale.fr/dyn/17/dossiers/protection-forets', 'DLR5L17N10'],
+      ['https://www.assemblee-nationale.fr/17/dossiers/protection-forets.asp', 'DLR5L17N10'],
+    ] as const) {
+      expect.soft(dossierId(db, input), input).toBe(expected);
+    }
+  });
+  await updateFixture(`
+    INSERT INTO amendments(key,id,chamber,number,public_text_id,dossier_id,stage,filing_date) VALUES
+      ('pad-an-1','AMANR5L17PO838901B0001P0D1N000001','assemblee','1','PIONANR5L17B0001','DLR5L17N10','séance','2025-02-01'),
+      ('pad-an-2','AMANR5L17PO838901BTC0034P0D1N000002','assemblee','2','PIONSNR5S479BTC0034','DLR5L17N10','commission','2025-02-01');
+  `);
+  for (const [text_id, id] of [
+    ['PIONANR5L17B0001', 'AMANR5L17PO838901B0001P0D1N000001'],
+    ['pionanr5l17b0001', 'AMANR5L17PO838901B0001P0D1N000001'],
+    ['PIONSNR5S479BTC0034', 'AMANR5L17PO838901BTC0034P0D1N000002'],
+  ] as const) {
+    const res = await runToolContract(searchAmendmentsTool, { text_id });
+    expect.soft(res.structuredContent, text_id).toMatchObject({
+      total: 1,
+      items: [{ id, public_text_id: text_id.toUpperCase() }],
+      selectors: { text_id: text_id.toUpperCase() },
+    });
+  }
+  const unknownDossier = await runToolContract(getDossierTool, { id: 'pjl24-999', sections: [] });
+  expect(unknownDossier.structuredContent).toMatchObject({ found: false, dossier: null });
+  const unknownText = await runToolContract(searchAmendmentsTool, { text_id: 'senat:2025:99999' });
+  expect(unknownText.structuredContent).toMatchObject({ total: 0, items: [] });
+  for (const badInput of [
+    { session: '2024' },
+    { text_number: '100' },
+    { text_id: 'senat:2024:100', session: '2024', text_number: '100' },
+    { session: '2024-2026', text_number: '100' },
+    { session: '2024', text_number: '34a' },
+  ]) {
+    const res = await runToolContract(searchAmendmentsTool, badInput);
+    expect.soft(res.isError, JSON.stringify(badInput)).toBe(true);
+    expect
+      .soft(res.structuredContent, JSON.stringify(badInput))
+      .toMatchObject({ error: { data: { reason: 'invalid_selector' } } });
+  }
+});
+
+it('normalizes leading zeros in Sénat text_id and session/text_number while preserving Assemblée UIDs', async () => {
+  await updateFixture(`
+    INSERT INTO amendments(key,id,chamber,number,text_id,public_text_id,dossier_id,group_code,stage,filing_date,detail) VALUES
+      ('pad-sn-1','senat:amd:1296743','senat','178 rectifié bis','ameli:106662','senat:2025:34','ppl23-263','UCI','séance','2025-11-01','{"num":"178","rev":"2","group_name":"Groupe Union Centriste et Indépendants"}');
+  `);
+  await editToolSnapshot(rebuildAmendmentGroupSpans);
+  const canonical = await runToolContract(searchAmendmentsTool, {
+    text_id: 'senat:2025:34',
+    group: 'UC',
+    facets: ['stage', 'group_code'],
+  });
+  expect(canonical.structuredContent).toMatchObject({
+    total: 1,
+    next_offset: null,
+    items: [{ id: 'senat:amd:1296743', public_text_id: 'senat:2025:34' }],
+    facets: {
+      stage: [{ value: 'séance', count: 1 }],
+      group_code: [{ value: 'UC', count: 1 }],
+    },
+    selectors: { text_id: 'senat:2025:34' },
+  });
+  for (const input of [
+    { session: '2025', text_number: '034' },
+    { session: '2025-2026', text_number: '0034' },
+    { text_id: 'senat:2025:034' },
+    { text_id: 'SENAT:2025:0034' },
+  ]) {
+    const res = await runToolContract(searchAmendmentsTool, {
+      ...input,
+      group: 'UC',
+      facets: ['stage', 'group_code'],
+    });
+    expect.soft(res.structuredContent, JSON.stringify(input)).toMatchObject({
+      total: 1,
+      next_offset: null,
+      items: [{ id: 'senat:amd:1296743', public_text_id: 'senat:2025:34' }],
+      facets: {
+        stage: [{ value: 'séance', count: 1 }],
+        group_code: [{ value: 'UC', count: 1 }],
+      },
+      selectors: {
+        text_id: 'senat:2025:34',
+        ...('text_number' in input ? { session: '2025', text_number: '34' } : undefined),
+      },
+    });
+    const renderedText = res.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('\n');
+    expect.soft(renderedText, JSON.stringify(input)).toContain('"text_id":"senat:2025:34"');
+    if ('text_number' in input) {
+      expect.soft(renderedText, JSON.stringify(input)).toContain('"text_number":"34"');
+    }
+  }
+  for (const [input, expectedSelectors] of [
+    [
+      { session: '2025', text_number: '0' },
+      { session: '2025', text_number: '0', text_id: 'senat:2025:0' },
+    ],
+    [
+      { session: '2025', text_number: '000' },
+      { session: '2025', text_number: '0', text_id: 'senat:2025:0' },
+    ],
+    [{ text_id: 'senat:2025:000' }, { text_id: 'senat:2025:0' }],
+  ] as const) {
+    const res = await runToolContract(searchAmendmentsTool, input);
+    expect.soft(res.isError, JSON.stringify(input)).toBeFalsy();
+    expect.soft(res.structuredContent, JSON.stringify(input)).toMatchObject({
+      total: 0,
+      items: [],
+      selectors: expectedSelectors,
+    });
+  }
+});
+
+it('rejects wrong-family IDs and senat:tas: in dossier and text selectors with family-specific recovery', async () => {
+  for (const [text_id, hintPart] of [
+    ['DLR5L17N51670', 'dossier_id'],
+    ['dlr5l17n51670', 'frparl_get_dossier'],
+    ['PA842125', 'author_id'],
+    ['12345A', 'author_id'],
+    ['1234A5', 'frparl_get_member'],
+    ['VTANR5L17V489', 'frparl_get_vote'],
+    ['scr2006-64', 'frparl_get_vote'],
+    ['AMANR5L17PO838901BTC2915P0D1N001064', 'frparl_get_amendment'],
+    ['senat:amd:1337609', 'frparl_get_amendment'],
+    ['senat:tas:2025:122', 'senat:YYYY:'],
+    ['SENAT:TAS:2025:0122', 'frparl_get_dossier'],
+  ] as const) {
+    const res = await runToolContract(searchAmendmentsTool, { text_id });
+    expect.soft(res.isError, text_id).toBe(true);
+    expect.soft(res.structuredContent, text_id).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_selector', recovery: { hint: expect.stringContaining(hintPart) } },
+      },
+    });
+    expect.soft(JSON.stringify(res.content), text_id).toContain(hintPart);
+  }
+  for (const [badDossier, hintPart] of [
+    ['PA842125', 'frparl_get_member'],
+    ['12345A', 'frparl_get_member'],
+    ['1234A5', 'frparl_get_member'],
+    ['VTANR5L17V489', 'frparl_get_vote'],
+    ['scr2006-64', 'frparl_get_vote'],
+    ['AMANR5L17PO838901BTC2915P0D1N001064', 'frparl_get_amendment'],
+    ['senat:amd:1337609', 'frparl_get_amendment'],
+    ['senat:2025:122', 'text_id'],
+    ['senat:tas:2025:122', 'text_id'],
+    ['PRJLANR5L17B3211', 'text_id'],
+  ] as const) {
+    for (const [label, res] of [
+      [
+        'search_amendments',
+        await runToolContract(searchAmendmentsTool, { dossier_id: badDossier }),
+      ],
+      ['search_votes', await runToolContract(searchVotesTool, { dossier_id: badDossier })],
+      ['get_dossier', await runToolContract(getDossierTool, { id: badDossier, sections: [] })],
+    ] as const) {
+      expect.soft(res.isError, `${label}:${badDossier}`).toBe(true);
+      expect.soft(res.structuredContent, `${label}:${badDossier}`).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'invalid_selector',
+            recovery: { hint: expect.stringContaining(hintPart) },
+          },
+        },
+      });
+      expect.soft(JSON.stringify(res.content), `${label}:${badDossier}`).toContain(hintPart);
+    }
+  }
+  // Keep tools/list JSON schemas free of regex patterns on dossier and text ID fields.
+  const searchAmendmentsSchema = z.toJSONSchema(searchAmendmentsTool.input);
+  const searchVotesSchema = z.toJSONSchema(searchVotesTool.input);
+  const getDossierSchema = z.toJSONSchema(getDossierTool.input);
+  expect(searchAmendmentsSchema.properties?.text_id).not.toHaveProperty('pattern');
+  expect(searchAmendmentsSchema.properties?.dossier_id).not.toHaveProperty('pattern');
+  expect(searchVotesSchema.properties?.dossier_id).not.toHaveProperty('pattern');
+  expect(getDossierSchema.properties?.id).not.toHaveProperty('pattern');
+  // Linear-time behavior on long inputs.
+  const longBad = await runToolContract(searchAmendmentsTool, { text_id: 'A'.repeat(50_000) });
+  expect(longBad.isError).toBe(true);
+  const longZeros = await runToolContract(searchAmendmentsTool, {
+    text_id: `senat:2025:${'0'.repeat(50_000)}34`,
+  });
+  expect(longZeros.structuredContent).toMatchObject({ selectors: { text_id: 'senat:2025:34' } });
+});
+
+it('projects frparl_get_amendment sections, skips unselected columns, and preserves continuation args', async () => {
+  const detailUrl = 'https://www.senat.fr/amendements/detail-only-link.html';
+  await updateFixture(`
+    UPDATE amendments
+      SET official_url='https://www.senat.fr/amendements/2024-2025/100/Amdt_I-7.html',
+          detail='{"signataires":{"auteur":"raw"},"corps":{"extra":"raw"},"pdf_url":"${detailUrl}"}'
+      WHERE id='senat:amd:7';
+    INSERT INTO amendments(key,id,chamber,number,text_id,public_text_id,dossier_id,stage,filing_date,detail) VALUES
+      ('sup-new','senat:amd:22','senat','II-120 rectifié','ameli:3','senat:2024:100','pjl24-100','séance','2025-01-31','{"num":"II-120","rev":"1"}');
+  `);
+  await editToolSnapshot(rebuildSupersededAmendments);
+
+  const votesOnly = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:7'],
+    sections: ['votes'],
+  });
+  expect(votesOnly.isError).toBeFalsy();
+  const votesItem = (votesOnly.structuredContent as { items: Record<string, unknown>[] }).items[0];
+  expect(votesItem).toBeDefined();
+  expect(Object.keys(votesItem ?? {}).sort()).toEqual([
+    'article',
+    'author',
+    'author_id',
+    'chamber',
+    'cosigner_count',
+    'dossier_id',
+    'fate',
+    'filing_date',
+    'group_code',
+    'id',
+    'number',
+    'official_url',
+    'public_text_id',
+    'raw_fate',
+    'stage',
+    'text_id',
+    'votes',
+  ]);
+  expect(votesItem?.votes).toEqual([expect.objectContaining({ id: 'scr2024-7' })]);
+  const votesBlock = votesOnly.content[0];
+  if (votesBlock?.type !== 'text') throw new Error('Expected text content.');
+  const votesJson = /^(`{3,})json\n([\s\S]*?)\n\1(?:\n|$)/.exec(votesBlock.text)?.[2];
+  if (!votesJson) throw new Error('Expected fenced JSON.');
+  const { notice: _vNotice, ...votesDomain } = votesOnly.structuredContent as Record<
+    string,
+    unknown
+  >;
+  expect(JSON.parse(votesJson)).toEqual(votesDomain);
+  expect(votesBlock.text).toContain('https://www.senat.fr/scrutin-public/2024/scr2024-7.html');
+  expect(votesBlock.text).not.toContain(detailUrl);
+  expect(votesBlock.text).not.toContain('signataires');
+
+  const textOnly = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:7'],
+    sections: ['text', 'text'],
+  });
+  expect(textOnly.isError).toBeFalsy();
+  const textItem = (textOnly.structuredContent as { items: Record<string, unknown>[] }).items[0];
+  expect(textItem).toMatchObject({
+    id: 'senat:amd:7',
+    dispositif: expect.stringContaining('Protection des forêts'),
+    expose: 'Motif des forêts',
+  });
+  expect(textItem).not.toHaveProperty('signers');
+  expect(textItem).not.toHaveProperty('relations');
+  expect(textItem).not.toHaveProperty('votes');
+  expect(textItem).not.toHaveProperty('signataires');
+  expect(textItem).not.toHaveProperty('pdf_url');
+  expect(JSON.stringify(textOnly.content)).not.toContain('scr2024-7');
+  expect(JSON.stringify(textOnly.content)).not.toContain(detailUrl);
+
+  // Requested empty collections stay present; sections: [] retains base + supersession markers.
+  const emptyCollections = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:16'],
+    sections: ['signers', 'relations', 'votes'],
+  });
+  expect(emptyCollections.structuredContent).toMatchObject({
+    items: [
+      {
+        id: 'senat:amd:16',
+        superseded: true,
+        superseded_by: 'senat:amd:22',
+        signers: [],
+        relations: [],
+        votes: [],
+      },
+    ],
+  });
+  const baseOnly = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:16'],
+    sections: [],
+  });
+  const baseItem = (baseOnly.structuredContent as { items: Record<string, unknown>[] }).items[0];
+  expect(baseItem).toMatchObject({
+    id: 'senat:amd:16',
+    superseded: true,
+    superseded_by: 'senat:amd:22',
+  });
+  for (const omitted of ['dispositif', 'expose', 'signers', 'relations', 'votes', 'num', 'rev']) {
+    expect(baseItem).not.toHaveProperty(omitted);
+  }
+
+  // Continuation preserves sections (including empty array and deduplicated list), and omits when unset.
+  const eleven = Array.from({ length: 11 }, (_, i) => `senat:amd:${i + 1}`);
+  const contWithSections = await runToolContract(getAmendmentTool, {
+    ids: eleven,
+    sections: ['votes', 'votes'],
+  });
+  expect(contWithSections.structuredContent).toHaveProperty('continuation', {
+    tool: 'frparl_get_amendment',
+    args: { ids: ['senat:amd:11'], sections: ['votes'] },
+  });
+  const contEmptySections = await runToolContract(getAmendmentTool, {
+    ids: eleven,
+    sections: [],
+  });
+  expect(contEmptySections.structuredContent).toHaveProperty('continuation', {
+    tool: 'frparl_get_amendment',
+    args: { ids: ['senat:amd:11'], sections: [] },
+  });
+  const contOmitted = await runToolContract(getAmendmentTool, { ids: eleven });
+  expect(contOmitted.structuredContent).toHaveProperty('continuation', {
+    tool: 'frparl_get_amendment',
+    args: { ids: ['senat:amd:11'] },
+  });
+
+  // Unknown section name fails schema validation.
+  const badSection: Record<string, unknown> = { sections: ['unknown'] };
+  const invalid = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:7'],
+    ...badSection,
+  });
+  expect(invalid.isError).toBe(true);
+  expect(invalid.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+  });
+
+  // Prove sections: [] skips reading dispositif, expose, detail, signers, relations, and votes.
+  await editToolSnapshot((db) => {
+    db.exec(`
+      ALTER TABLE amendments RENAME TO amendments_raw;
+      CREATE VIEW amendments AS SELECT rowid AS rowid,${Object.keys(amendmentColumns)
+        .map((col) =>
+          col === 'dispositif' || col === 'expose' || col === 'detail'
+            ? `json('unselected column accessed') AS ${col}`
+            : col,
+        )
+        .join(',')} FROM amendments_raw;
+      DROP TABLE amendment_signers;
+      DROP TABLE amendment_relations;
+      DROP TABLE vote_amendments;
+    `);
+  });
+  const skipped = await runToolContract(getAmendmentTool, {
+    ids: ['senat:amd:7'],
+    sections: [],
+  });
+  expect(skipped.isError).toBeFalsy();
+  expect(skipped.structuredContent).toMatchObject({
+    items: [{ id: 'senat:amd:7', number: 'I-7', raw_fate: 'Sort inédit' }],
+  });
 });

@@ -4,7 +4,10 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { getAmendments } from '../../../services/parliament/amendment-queries.js';
+import {
+  amendmentSections,
+  getAmendments,
+} from '../../../services/parliament/amendment-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
 export const getAmendmentTool = tool('frparl_get_amendment', {
@@ -32,6 +35,12 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
       .min(1)
       .describe(
         'Assemblée AMANR UIDs, official Assemblée amendment URLs (/dyn/<legislature>/amendements/AMANR…), or senat:amd:<number> IDs from frparl_search_amendments, in desired order. Extra IDs are returned for a following call.',
+      ),
+    sections: z
+      .array(z.enum(amendmentSections))
+      .optional()
+      .describe(
+        'Amendment sections to return: text (dispositif and expose), signers, relations, votes, or detail (source-specific fields). Omit for all sections or pass an empty list for base identity and lifecycle fields only.',
       ),
   }),
   output: z.object({
@@ -100,7 +109,9 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
               .optional()
               .describe('Individual source attribution when retrieved live.'),
           })
-          .describe('Full amendment record with source-specific fields.'),
+          .describe(
+            'Selected amendment record, with source-specific fields when detail is included.',
+          ),
       )
       .describe('Amendments found in request order.'),
     not_found: z.array(z.string()).describe('Confirmed missing IDs.'),
@@ -136,15 +147,21 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
       .object({
         tool: z.literal('frparl_get_amendment').describe('Tool to continue with.'),
         args: z
-          .object({ ids: z.array(z.string()).describe('Unprocessed IDs in request order.') })
+          .object({
+            ids: z.array(z.string()).describe('Unprocessed IDs in request order.'),
+            sections: z
+              .array(z.enum(amendmentSections))
+              .optional()
+              .describe('Selected sections preserved for the next batch.'),
+          })
           .describe('Arguments for the continuation.'),
       })
       .nullable()
       .describe('Next call when the input exceeded ten IDs.'),
   }),
   enrichment: { notice: z.string().nullable().describe('Recovery guidance for missing IDs.') },
-  async handler({ ids }, ctx) {
-    const result = await getAmendments(ids, ctx.signal);
+  async handler({ ids, sections }, ctx) {
+    const result = await getAmendments(ids, ctx.signal, sections);
     ctx.enrich({
       notice: result.not_found.length
         ? 'Use frparl_search_amendments to discover matching IDs.'
@@ -153,7 +170,13 @@ export const getAmendmentTool = tool('frparl_get_amendment', {
     return {
       ...result,
       continuation: result.remaining_ids.length
-        ? { tool: 'frparl_get_amendment' as const, args: { ids: result.remaining_ids } }
+        ? {
+            tool: 'frparl_get_amendment' as const,
+            args: {
+              ids: result.remaining_ids,
+              ...(sections !== undefined && { sections: [...new Set(sections)] }),
+            },
+          }
         : null,
     };
   },

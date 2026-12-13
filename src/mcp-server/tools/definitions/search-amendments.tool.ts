@@ -103,16 +103,20 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
     query,
     chamber,
     text_id: optionalText(
-      'Assemblée document UID or senat:YYYY:number. Omit when using session and text_number.',
+      'Assemblée document UID or Sénat deposited/commission text ID senat:YYYY:<number> (leading zeros stripped; not a dossier ID or senat:tas: adopted text). Omit when using session and text_number.',
     ),
     session: optionalText(
       'Sénat deposit session start year or consecutive YYYY-YYYY. Pair with text_number.',
     ),
-    text_number: optionalText('Sénat text number. Pair with session.'),
+    text_number: optionalText(
+      'Sénat text number (digits only; leading zeros stripped). Pair with session.',
+    ),
     number: optionalText(
       'Exact published amendment number, ignoring case and rectification suffixes. Add text_id to narrow repeated numbers.',
     ),
-    dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
+    dossier_id: optionalText(
+      'Assemblée DLR UID, Sénat dossier signet, or official dossier URL from frparl_search_dossiers (not a text, vote, member, or amendment ID).',
+    ),
     author_id: optionalText(
       `${identifierGuide.member} Find IDs with frparl_search_members. Matches authors and cosigners.`,
     ),

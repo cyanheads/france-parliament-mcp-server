@@ -29,7 +29,9 @@ import {
   invalidIdentifier,
   linkedIds,
   memberId,
+  senatTextNumber,
   sessionStart,
+  textId,
 } from './identifiers.js';
 import {
   type Data,
@@ -65,23 +67,25 @@ interface AmendmentSearch {
   text_number?: string | undefined;
   to_date?: string | undefined;
 }
+const amendmentBaseColumns =
+  'id,chamber,number,text_id,public_text_id,dossier_id,article,author_id,author,cosigner_count,group_code,filing_date,stage,fate,raw_fate,official_url';
+
 export function searchAmendments(input: AmendmentSearch) {
   if (Boolean(input.session) !== Boolean(input.text_number) || (input.text_id && input.session))
     invalid('text_id', 'Select a text with its ID or with both Sénat session and text_number.');
-  if (input.text_number && !/^\d+$/.test(input.text_number))
-    invalid('text_number', 'Use the Sénat text number without its session.');
+  const textNumber = input.text_number ? senatTextNumber(input.text_number) : undefined;
   const session = input.session ? sessionStart(input.session) : undefined;
-  let textId = session ? `senat:${session}:${input.text_number}` : input.text_id;
-  if (textId && !/^(?:senat:\d{4}:\d+|[A-Z]+[A-Z0-9]*\d[A-Z0-9-]*)$/i.test(textId))
-    invalidIdentifier('text_id', 'Provide an Assemblée document UID or senat:YYYY:number.');
-  if (textId)
-    textId = textId.toLowerCase().startsWith('senat:')
-      ? textId.toLowerCase()
-      : textId.toUpperCase();
+  const resolvedTextId =
+    session && textNumber
+      ? `senat:${session}:${textNumber}`
+      : input.text_id
+        ? textId(input.text_id)
+        : undefined;
   return readFamily('amendments', input.chamber, (db) => {
     const applied = {
-      text_id: textId,
+      text_id: resolvedTextId,
       session,
+      text_number: textNumber,
       number: input.number ? baseAmendmentNumber(input.number) : undefined,
       author_id: input.author_id ? memberId(input.author_id) : undefined,
       dossier_id: input.dossier_id ? dossierId(db, input.dossier_id) : undefined,
@@ -92,7 +96,8 @@ export function searchAmendments(input: AmendmentSearch) {
     const f = new Filters();
     f.fts('amendments', input.query, 'a.rowid');
     f.eq('a.chamber', input.chamber);
-    const includesSenat = input.chamber !== 'assemblee' && (!textId || textId.startsWith('senat:'));
+    const includesSenat =
+      input.chamber !== 'assemblee' && (!resolvedTextId || resolvedTextId.startsWith('senat:'));
     const hasSuperseded = includesSenat && hasTable(db, 'superseded_amendments');
     if (hasSuperseded) {
       f.add(
@@ -101,7 +106,7 @@ export function searchAmendments(input: AmendmentSearch) {
           : "(a.chamber<>'senat' OR NOT EXISTS (SELECT 1 FROM superseded_amendments s WHERE s.id=a.id))",
       );
     }
-    f.eq('a.public_text_id', textId);
+    f.eq('a.public_text_id', resolvedTextId);
     f.eq(`(${amendmentNumberKey})`, applied.number);
     f.eq('a.stage', input.stage);
     if (input.fate === 'fell')
@@ -110,7 +115,7 @@ export function searchAmendments(input: AmendmentSearch) {
     f.dates('a.filing_date', input.from_date, input.to_date);
     const groupMatches = input.group
       ? filterAmendmentGroups(db, f, input.group, input.chamber, {
-          textId,
+          textId: resolvedTextId,
           dossierIds,
           fromDate: input.from_date,
           toDate: input.to_date,
@@ -133,9 +138,7 @@ export function searchAmendments(input: AmendmentSearch) {
       );
     }
     if (dossierIds) f.add(`a.dossier_id IN (${whereIn(dossierIds)})`, ...dossierIds);
-    const fields =
-      'id,chamber,number,text_id,public_text_id,dossier_id,article,author_id,author,cosigner_count,group_code,filing_date,stage,fate,raw_fate,official_url' +
-      (input.include_text ? ',dispositif,expose' : '');
+    const fields = amendmentBaseColumns + (input.include_text ? ',dispositif,expose' : '');
     // Page narrow keys first so SQLite never sorts the dispositif and exposé of skipped rows.
     const order = 'filing_date DESC,id';
     const keys =
@@ -217,24 +220,40 @@ function amendmentSelectorPage(
   };
 }
 
-function lookup(db: SqliteHandle, id: string): Data | null {
-  const amendment = records(db, 'SELECT * FROM amendments WHERE id=?', id)[0];
+/** Sections available independently for mirrored and live amendment detail. */
+export const amendmentSections = ['text', 'signers', 'relations', 'votes', 'detail'] as const;
+export type AmendmentSection = (typeof amendmentSections)[number];
+
+function lookup(
+  db: SqliteHandle,
+  id: string,
+  selected: ReadonlySet<AmendmentSection>,
+): Data | null {
+  const columns =
+    amendmentBaseColumns +
+    (selected.has('text') ? ',dispositif,expose' : '') +
+    (selected.has('detail') ? ',detail' : '');
+  const amendment = records(db, `SELECT ${columns} FROM amendments WHERE id=?`, id)[0];
   if (!amendment) return null;
-  return {
-    ...amendmentText(recoverFallenFate(amendment, amendment.raw_fate)),
+  const recovered = recoverFallenFate(amendment, amendment.raw_fate);
+  const item: Data = {
+    ...(selected.has('text') ? amendmentText(recovered) : recovered),
     ...(amendment.chamber === 'senat' ? supersession(db, id) : undefined),
-    signers: records(
+  };
+  if (selected.has('signers'))
+    item.signers = records(
       db,
       'SELECT * FROM amendment_signers WHERE amendment_id=? ORDER BY ordinal',
       id,
-    ),
-    relations: records(
+    );
+  if (selected.has('relations'))
+    item.relations = records(
       db,
       'SELECT kind,related_id FROM amendment_relations WHERE amendment_id=? ORDER BY kind,related_id',
       id,
-    ),
-    votes: amendmentVotes(db, id),
-  };
+    );
+  if (selected.has('votes')) item.votes = amendmentVotes(db, id);
+  return item;
 }
 
 const liveItemTimeoutMs = 4_000;
@@ -266,6 +285,7 @@ function normalizeLive(
   id: string,
   live: LiveAmendment,
   references: AssembleeAmendmentLookup,
+  selected: ReadonlySet<AmendmentSection>,
 ): Data | null {
   try {
     const result = normalizeAssembleeAmendment(
@@ -275,28 +295,40 @@ function normalizeLive(
     );
     const amendment = result.find((b) => b.table === 'amendments')?.rows[0];
     if (!amendment || amendment.id !== id) return null;
-    return {
-      ...amendmentText(record(amendment as DbRow)),
-      signers: result
+    const row: DbRow = { ...amendment };
+    if (!selected.has('text')) {
+      delete row.dispositif;
+      delete row.expose;
+    }
+    if (!selected.has('detail')) delete row.detail;
+    const item: Data = selected.has('text') ? amendmentText(record(row)) : record(row);
+    if (selected.has('signers'))
+      item.signers = result
         .filter((b) => b.table === 'amendment_signers')
-        .flatMap((b) => b.rows.map((r) => record(r as DbRow))),
-      relations: result
+        .flatMap((b) => b.rows.map((r) => record(r as DbRow)));
+    if (selected.has('relations'))
+      item.relations = result
         .filter((b) => b.table === 'amendment_relations')
-        .flatMap((b) => b.rows.map((r) => record(r as DbRow))),
-      votes: [],
-      source: {
-        producer: 'Assemblée nationale',
-        dataset_url: `https://www.assemblee-nationale.fr/dyn/opendata/${id}.json`,
-        last_updated: live.lastModified ?? live.publishedAt,
-      },
+        .flatMap((b) => b.rows.map((r) => record(r as DbRow)));
+    if (selected.has('votes')) item.votes = [];
+    item.source = {
+      producer: 'Assemblée nationale',
+      dataset_url: `https://www.assemblee-nationale.fr/dyn/opendata/${id}.json`,
+      last_updated: live.lastModified ?? live.publishedAt,
     };
+    return item;
   } catch {
     return null; // The official endpoint may return an unexpected payload.
   }
 }
 
-export async function getAmendments(values: string[], signal: AbortSignal) {
+export async function getAmendments(
+  values: string[],
+  signal: AbortSignal,
+  sections: readonly AmendmentSection[] = amendmentSections,
+) {
   signal.throwIfAborted();
+  const selected = new Set(sections);
   const ids: string[] = [];
   const malformed: { id: string; reason: string }[] = [];
   for (const value of values.slice(0, 10)) {
@@ -308,7 +340,7 @@ export async function getAmendments(values: string[], signal: AbortSignal) {
   if (!ids.length && !remaining_ids.some(amendmentId))
     invalidIdentifier('ids', identifierGuide.amendment);
   const { rows, ...provenance } = await readFamily('amendments', undefined, (db) => ({
-    rows: ids.map((id) => lookup(db, id)),
+    rows: ids.map((id) => lookup(db, id, selected)),
   }));
   signal.throwIfAborted();
   const needLive = new Set(ids.filter((id, i) => !rows[i] && !id.startsWith('senat:')));
@@ -333,8 +365,10 @@ export async function getAmendments(values: string[], signal: AbortSignal) {
     for (const id of ids) {
       const live = liveById.get(id);
       const row =
-        lookup(db, id) ??
-        (live?.status === 'found' ? normalizeLive(id, live.publication, references) : null);
+        lookup(db, id, selected) ??
+        (live?.status === 'found'
+          ? normalizeLive(id, live.publication, references, selected)
+          : null);
       if (row) items.push(row);
       else if (id.startsWith('senat:') || live?.status === 'not_found') not_found.push(id);
       else failures.push({ id, reason: 'live_amendment_unavailable' });
