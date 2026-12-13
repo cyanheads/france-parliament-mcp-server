@@ -2,15 +2,23 @@
  * @fileoverview Search merged dossiers and reconstruct the texts, readings and votes of both chambers.
  * @module services/parliament/dossier-queries
  */
+import {
+  list as assembleeList,
+  object as assembleeObject,
+  string as assembleeString,
+  uid as assembleeUid,
+} from '../assemblee/assemblee-json.js';
 import { isCanonicalProcedure } from '../assemblee/normalize-assemblee-dossier.js';
 import type { DossierActivity } from './dossier-activity.js';
 import { dossierId, invalid, linkedIds } from './identifiers.js';
 import {
   type Data,
+  type DbRow,
   Filters,
   hasTable,
   page,
   readDossierFamily,
+  record,
   records,
   whereIn,
 } from './queries.js';
@@ -126,8 +134,52 @@ export function searchDossiers(input: DossierSearch) {
 
 export const dossierSections = ['dossiers', 'timeline', 'texts', 'event_texts', 'votes'] as const;
 type DossierSection = (typeof dossierSections)[number];
+export const timelineDetails = ['compact', 'full'] as const;
+export type TimelineDetail = (typeof timelineDetails)[number];
 
-export function getDossier(value: string, sections: readonly DossierSection[] = dossierSections) {
+function assembleeTimelineFields(detail: Record<string, unknown>): Data {
+  const derived: Data = {};
+  const statut = assembleeObject(detail.statutConclusion);
+  const conclusion = assembleeString(statut.libelle);
+  const conclusionCode = assembleeString(statut.fam_code);
+  if (conclusion) derived.conclusion = conclusion;
+  if (conclusionCode) derived.conclusion_code = conclusionCode;
+  const voteIds = new Set<string>();
+  for (const ref of assembleeList(assembleeObject(detail.voteRefs).voteRef)) {
+    const id = assembleeUid(ref);
+    if (id) voteIds.add(id);
+  }
+  if (voteIds.size) derived.vote_ids = [...voteIds];
+  return derived;
+}
+
+function projectTimelineRow(row: DbRow, timelineDetail: TimelineDetail): Data {
+  if (timelineDetail === 'compact') {
+    const derived =
+      row.chamber === 'assemblee' && typeof row.detail === 'string'
+        ? assembleeTimelineFields(assembleeObject(JSON.parse(row.detail)))
+        : {};
+    return {
+      event_id: row.event_id ?? null,
+      chamber: row.chamber ?? null,
+      parent_id: row.parent_id ?? null,
+      date: row.date ?? null,
+      code: row.code ?? null,
+      label: row.label ?? null,
+      organ_id: row.organ_id ?? null,
+      ...derived,
+    };
+  }
+  const full = record(row);
+  if (row.chamber !== 'assemblee') return full;
+  return { ...full, ...assembleeTimelineFields(full) };
+}
+
+export function getDossier(
+  value: string,
+  sections: readonly DossierSection[] = dossierSections,
+  timelineDetail: TimelineDetail = 'full',
+) {
   return readDossierFamily((db, { corrections }) => {
     const id = dossierId(db, value);
     const ids = linkedIds(db, 'dossier', id);
@@ -158,11 +210,12 @@ export function getDossier(value: string, sections: readonly DossierSection[] = 
       }));
     }
     if (selected.has('timeline'))
-      dossier.timeline = records(
-        db,
-        `SELECT * FROM dossier_events WHERE dossier_id IN (${list}) ORDER BY date IS NULL,date,ordinal,event_id`,
-        ...ids,
-      );
+      dossier.timeline = db
+        .prepare<DbRow>(
+          `SELECT * FROM dossier_events WHERE dossier_id IN (${list}) ORDER BY date IS NULL,date,ordinal,event_id`,
+        )
+        .all(...ids)
+        .map((row) => projectTimelineRow(row, timelineDetail));
     if (selected.has('texts'))
       dossier.texts = records(
         db,

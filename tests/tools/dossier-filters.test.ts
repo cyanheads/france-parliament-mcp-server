@@ -1059,3 +1059,190 @@ it('links multi-dossier censure votes across search, detail, bridged dossiers, a
   expect(v2DossierVotes.vote_total).toBe(2);
   expect(v2DossierVotes.votes.map((row) => row.id)).toEqual(['scr2025-99', 'VTANR5L17V4241']);
 });
+
+it('derives Assemblée conclusion and vote_ids on timeline events and supports compact projection', async () => {
+  const rawSenatUrl = 'https://www.senat.fr/leg/pjl25-900.html';
+  await editToolSnapshot((db) => {
+    db.exec(`
+      INSERT INTO dossiers(source_id,revision,chamber,id,title,state,last_date) VALUES
+        ('fixture','v1','assemblee','DLR5L17N70','Budget compact test','in_progress','2026-02-19'),
+        ('fixture','v1','senat','pjl25-700','Budget compact test','in_progress','2026-02-19');
+      INSERT INTO dossier_bridge VALUES ('DLR5L17N70','pjl25-700','senatChemin');
+      INSERT INTO dossier_events(source_id,revision,chamber,dossier_id,event_id,parent_id,ordinal,code,date,label,organ_id,detail) VALUES
+        ('fixture','v1','assemblee','DLR5L17N70','L17-UNDATED',NULL,0,'AN1',NULL,'Première lecture','PO838901','{"@xsi:type":"Etape_Type","statutConclusion":{"@xsi:nil":"true"},"voteRefs":null}'),
+        ('fixture','v1','assemblee','DLR5L17N70','L17-VD228892DEC','L17-UNDATED',1,'AN1-DEBATS-DEC','2025-11-21','Décision','PO838901','{"@xsi:type":"Decision_Type","uid":"L17-VD228892DEC","statutConclusion":{"fam_code":"TSORTF07","libelle":"rejeté"},"voteRefs":{"voteRef":"VTANR5L17V4241"}}'),
+        ('fixture','v1','assemblee','DLR5L17N70','L17-MOTION','L17-UNDATED',2,'ANNLEC-MOTION-VOTE','2025-11-21','Vote sur motion','PO838901','{"@xsi:type":"MotionCensure_Type","voteRefs":{"voteRef":[{"#text":"vtanr5l17v5154"},"VTANR5L17V5154",{"@xsi:nil":"true"},"  VTANR5L17V5155  "]}}'),
+        ('fixture','v1','assemblee','DLR5L17N70','L17-EMPTY-DEC','L17-UNDATED',3,'AN1-DEBATS-DEC','2025-12-01','Décision vide','PO838901','{"@xsi:type":"Decision_Type","statutConclusion":{"fam_code":{"@xsi:nil":"true"},"libelle":"   "},"voteRefs":{"voteRef":[]}}'),
+        ('fixture','v1','assemblee','DLR5L17N70','L17-CC','L17-UNDATED',4,'CC-CONCLUSION','2026-02-19','Conclusion CC','PO120000','{"@xsi:type":"ConclusionEtapeCC_Type","statutConclusion":{"fam_code":{"#text":" TCD02 "},"libelle":{"#text":" Partiellement conforme "}}}'),
+        ('fixture','v1','senat','pjl25-700','texte:700','lecass:700',5,'oritxt:7','2025-12-15','Texte Sénat','dosleg:100','{"official_url":"${rawSenatUrl}","statutConclusion":{"fam_code":"SHOULD_NOT_DERIVE","libelle":"ignored"},"voteRefs":{"voteRef":"VTANR5L17V9999"}}');
+    `);
+  });
+
+  // Default (omitted) and explicit 'full' keep raw fields + dossier_id + ordinal and add derived Assemblée fields
+  for (const args of [
+    { id: 'DLR5L17N70', sections: ['timeline' as const] },
+    { id: 'DLR5L17N70', sections: ['timeline' as const], timeline_detail: 'full' as const },
+  ]) {
+    const res = await runToolContract(getDossierTool, args);
+    expect(res.isError, JSON.stringify(res.structuredContent)).toBeFalsy();
+    const timeline = (res.structuredContent as { dossier: { timeline: Record<string, unknown>[] } })
+      .dossier.timeline;
+    expect(timeline.map((e) => e.event_id)).toEqual([
+      'L17-VD228892DEC',
+      'L17-MOTION',
+      'L17-EMPTY-DEC',
+      'texte:700',
+      'L17-CC',
+      'L17-UNDATED',
+    ]);
+    expect(timeline[0]).toMatchObject({
+      dossier_id: 'DLR5L17N70',
+      event_id: 'L17-VD228892DEC',
+      ordinal: 1,
+      '@xsi:type': 'Decision_Type',
+      conclusion: 'rejeté',
+      conclusion_code: 'TSORTF07',
+      vote_ids: ['VTANR5L17V4241'],
+    });
+    expect(timeline[1]).toMatchObject({
+      event_id: 'L17-MOTION',
+      vote_ids: ['VTANR5L17V5154', 'VTANR5L17V5155'],
+    });
+    expect(timeline[1]).not.toHaveProperty('conclusion');
+    expect(timeline[1]).not.toHaveProperty('conclusion_code');
+    expect(timeline[2]).not.toHaveProperty('conclusion');
+    expect(timeline[2]).not.toHaveProperty('conclusion_code');
+    expect(timeline[2]).not.toHaveProperty('vote_ids');
+    expect(timeline[3]).toMatchObject({
+      event_id: 'texte:700',
+      chamber: 'senat',
+      official_url: rawSenatUrl,
+    });
+    expect(timeline[3]).not.toHaveProperty('conclusion');
+    expect(timeline[3]).not.toHaveProperty('conclusion_code');
+    expect(timeline[3]).not.toHaveProperty('vote_ids');
+    expect(timeline[4]).toMatchObject({
+      event_id: 'L17-CC',
+      conclusion: 'Partiellement conforme',
+      conclusion_code: 'TCD02',
+    });
+    expect(timeline[4]).not.toHaveProperty('vote_ids');
+    expect(timeline[5]).not.toHaveProperty('conclusion');
+    expect(timeline[5]).not.toHaveProperty('conclusion_code');
+    expect(timeline[5]).not.toHaveProperty('vote_ids');
+
+    const { body, text } = parseFencedJson(res);
+    expect((body as { dossier: { timeline: unknown[] } }).dossier.timeline).toEqual(timeline);
+    expect(text).toContain(`](<${rawSenatUrl}>)`);
+  }
+
+  // 'compact' returns only the core fields + present derived fields, preserving sort order and stripping raw detail URLs on both surfaces
+  const compact = await runToolContract(getDossierTool, {
+    id: 'DLR5L17N70',
+    sections: ['timeline'],
+    timeline_detail: 'compact',
+  });
+  expect(compact.isError, JSON.stringify(compact.structuredContent)).toBeFalsy();
+  const compactTimeline = (
+    compact.structuredContent as { dossier: { timeline: Record<string, unknown>[] } }
+  ).dossier.timeline;
+  expect(compactTimeline).toEqual([
+    {
+      event_id: 'L17-VD228892DEC',
+      chamber: 'assemblee',
+      parent_id: 'L17-UNDATED',
+      date: '2025-11-21',
+      code: 'AN1-DEBATS-DEC',
+      label: 'Décision',
+      organ_id: 'PO838901',
+      conclusion: 'rejeté',
+      conclusion_code: 'TSORTF07',
+      vote_ids: ['VTANR5L17V4241'],
+    },
+    {
+      event_id: 'L17-MOTION',
+      chamber: 'assemblee',
+      parent_id: 'L17-UNDATED',
+      date: '2025-11-21',
+      code: 'ANNLEC-MOTION-VOTE',
+      label: 'Vote sur motion',
+      organ_id: 'PO838901',
+      vote_ids: ['VTANR5L17V5154', 'VTANR5L17V5155'],
+    },
+    {
+      event_id: 'L17-EMPTY-DEC',
+      chamber: 'assemblee',
+      parent_id: 'L17-UNDATED',
+      date: '2025-12-01',
+      code: 'AN1-DEBATS-DEC',
+      label: 'Décision vide',
+      organ_id: 'PO838901',
+    },
+    {
+      event_id: 'texte:700',
+      chamber: 'senat',
+      parent_id: 'lecass:700',
+      date: '2025-12-15',
+      code: 'oritxt:7',
+      label: 'Texte Sénat',
+      organ_id: 'dosleg:100',
+    },
+    {
+      event_id: 'L17-CC',
+      chamber: 'assemblee',
+      parent_id: 'L17-UNDATED',
+      date: '2026-02-19',
+      code: 'CC-CONCLUSION',
+      label: 'Conclusion CC',
+      organ_id: 'PO120000',
+      conclusion: 'Partiellement conforme',
+      conclusion_code: 'TCD02',
+    },
+    {
+      event_id: 'L17-UNDATED',
+      chamber: 'assemblee',
+      parent_id: null,
+      date: null,
+      code: 'AN1',
+      label: 'Première lecture',
+      organ_id: 'PO838901',
+    },
+  ]);
+  const { body: compactBody, text: compactText } = parseFencedJson(compact);
+  expect((compactBody as { dossier: { timeline: unknown[] } }).dossier.timeline).toEqual(
+    compactTimeline,
+  );
+  expect(compactText).not.toContain(rawSenatUrl);
+
+  // Accepted as a no-op when sections omits timeline, and on unknown well-formed IDs
+  const noOp = await runToolContract(getDossierTool, {
+    id: 'DLR5L17N70',
+    sections: [],
+    timeline_detail: 'compact',
+  });
+  expect(noOp.isError).toBeFalsy();
+  expect(noOp.structuredContent).toMatchObject({
+    found: true,
+    dossier: { id: 'DLR5L17N70', link_source: 'senatChemin' },
+  });
+  const missing = await runToolContract(getDossierTool, {
+    id: 'DLR5L17N999999',
+    timeline_detail: 'compact',
+  });
+  expect(missing.isError).toBeFalsy();
+  expect(missing.structuredContent).toMatchObject({ found: false, dossier: null });
+
+  // Invalid timeline_detail fails argument validation
+  const badDetail: Record<string, unknown> = { timeline_detail: 'summary' };
+  const invalidDetail = await runToolContract(getDossierTool, { id: 'DLR5L17N70', ...badDetail });
+  expect(invalidDetail.isError).toBe(true);
+  expect(invalidDetail.structuredContent).toMatchObject({
+    error: { data: { reason: 'invalid_arguments' } },
+  });
+
+  // #56: id description clarifies non-dossier families without adding JSON schema regex constraints
+  const idDesc = getDossierTool.input.shape.id.description ?? '';
+  expect(idDesc).toContain('DLR');
+  expect(idDesc).toContain('signet');
+  expect(idDesc).toMatch(/not.*member.*vote.*text.*amendment/i);
+});

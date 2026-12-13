@@ -4,7 +4,11 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { dossierSections, getDossier } from '../../../services/parliament/dossier-queries.js';
+import {
+  dossierSections,
+  getDossier,
+  timelineDetails,
+} from '../../../services/parliament/dossier-queries.js';
 import { jsonRecord, provenance, readOnly, render } from '../parliament-tool.js';
 
 export const getDossierTool = tool('frparl_get_dossier', {
@@ -32,13 +36,19 @@ export const getDossierTool = tool('frparl_get_dossier', {
       .trim()
       .min(1)
       .describe(
-        'Assemblée DLR UID, Sénat signet, or official dossier URL. Find IDs with frparl_search_dossiers.',
+        'Assemblée DLR UID, Sénat signet, or official dossier URL (not a member, vote, text, or amendment ID). Find IDs with frparl_search_dossiers.',
       ),
     sections: z
       .array(z.enum(dossierSections))
       .optional()
       .describe(
         'Dossier sections to return. Omit for all sections or pass an empty list for only the resolved ID and link source.',
+      ),
+    timeline_detail: z
+      .enum(timelineDetails)
+      .optional()
+      .describe(
+        'Timeline verbosity: full (default) keeps raw source act fields; compact returns core timeline fields plus derived Assemblée conclusion, conclusion_code, and vote_ids. Ignored when sections omits timeline.',
       ),
   }),
   output: z.object({
@@ -59,7 +69,9 @@ export const getDossierTool = tool('frparl_get_dossier', {
         timeline: z
           .array(jsonRecord)
           .optional()
-          .describe('Legislative acts, including dates, stages and published organs.'),
+          .describe(
+            'Legislative acts, including dates, stages, published organs, and derived Assemblée conclusion, conclusion_code, and vote_ids when present.',
+          ),
         texts: z
           .array(jsonRecord)
           .optional()
@@ -89,8 +101,8 @@ export const getDossierTool = tool('frparl_get_dossier', {
     ...provenance,
   }),
   enrichment: { notice: z.string().nullable().describe('Recovery guidance for an unknown ID.') },
-  async handler({ id, sections }, ctx) {
-    const result = await getDossier(id, sections);
+  async handler({ id, sections, timeline_detail }, ctx) {
+    const result = await getDossier(id, sections, timeline_detail);
     ctx.enrich({
       notice: result.found ? null : 'Use frparl_search_dossiers to find a matching ID.',
     });
