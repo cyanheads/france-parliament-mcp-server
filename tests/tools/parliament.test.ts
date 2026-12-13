@@ -948,18 +948,257 @@ describe('published mirror', () => {
       'topic',
     );
   });
+
+  it('filters code-keyed reference tables by exact codes, reports unknown codes, and rejects non-code topics', async () => {
+    await editToolSnapshot((db) => {
+      const insertRef = db.prepare(`INSERT INTO reference_values
+        (source_id,revision,topic,chamber,code,label,detail)
+        VALUES ('fixture','v1',?,?,?,?,?)`);
+      insertRef.run(
+        'act_codes',
+        'assemblee',
+        'AN1-DEBATS-DEC',
+        'Décision',
+        '{"parent_code":"AN1-DEBATS","type":"Decision_Type"}',
+      );
+      insertRef.run(
+        'act_codes',
+        'assemblee',
+        'CMP-DEC',
+        'Décision de la CMP',
+        '{"parent_code":"CMP","type":"Decision_Type"}',
+      );
+      insertRef.run('vote_codes', 'assemblee', 'PAN', 'PAN', null);
+      insertRef.run('vote_codes', 'assemblee', 'SPO', 'Scrutin public ordinaire', null);
+      insertRef.run('amendment_fates', 'assemblee', 'Tombé', 'Tombé', '{"fate":null}');
+      insertRef.run(
+        'procedures',
+        'assemblee',
+        '1',
+        'Projet de loi ordinaire',
+        '{"procedure":"PJL"}',
+      );
+      insertRef.run('organ_types', 'assemblee', 'COMPER', 'Commission permanente', null);
+      db.prepare(`INSERT INTO organs
+        (source_id,revision,chamber,id,label,kind,start_date,end_date,detail)
+        VALUES ('fixture','v1','assemblee','PO845401','Socialistes et apparentés','GP','2024-07-01',NULL,'{"libelleAbrev":"SOC"}')`).run();
+      db.prepare(`INSERT INTO organs
+        (source_id,revision,chamber,id,label,kind,start_date,end_date,detail)
+        VALUES ('fixture','v1','assemblee','PO840056','Non inscrits','GP','2024-07-01',NULL,'{"libelleAbrev":"NI"}')`).run();
+      db.prepare(`INSERT INTO members
+        (source_id,revision,chamber,id,name,status,group_code,group_name)
+        VALUES ('fixture','v1','senat','30001A','Socialiste Sénat','current','SOC','Groupe Socialiste')`).run();
+      db.prepare(`INSERT INTO members
+        (source_id,revision,chamber,id,name,status,group_code,group_name)
+        VALUES ('fixture','v1','senat','30002A','Non Inscrit Sénat','current','NI','Non inscrits')`).run();
+    });
+
+    // Exact code lookup with deduping and whitespace trimming.
+    readSuccess(
+      await runToolContract(listReferenceTool, {
+        topic: 'act_codes',
+        codes: [' AN1-DEBATS-DEC ', 'CMP-DEC', 'AN1-DEBATS-DEC', '   '],
+      }),
+      {
+        topic: 'act_codes',
+        items: [
+          {
+            chamber: 'assemblee',
+            code: 'AN1-DEBATS-DEC',
+            label: 'Décision',
+            parent_code: 'AN1-DEBATS',
+            type: 'Decision_Type',
+          },
+          {
+            chamber: 'assemblee',
+            code: 'CMP-DEC',
+            label: 'Décision de la CMP',
+            parent_code: 'CMP',
+            type: 'Decision_Type',
+          },
+        ],
+        unknown_codes: [],
+        notice: null,
+      },
+    );
+
+    // Multi-chamber overlap in groups returns both chambers' rows in canonical order.
+    readSuccess(
+      await runToolContract(listReferenceTool, { topic: 'groups', codes: ['SOC', 'NI', 'SOC'] }),
+      {
+        topic: 'groups',
+        items: [
+          { chamber: 'assemblee', code: 'NI', organ_id: 'PO840056', label: 'Non inscrits' },
+          {
+            chamber: 'assemblee',
+            code: 'SOC',
+            organ_id: 'PO845401',
+            label: 'Socialistes et apparentés',
+          },
+          { chamber: 'senat', code: 'NI', label: 'Non inscrits' },
+          { chamber: 'senat', code: 'SOC', label: 'Groupe Socialiste' },
+        ],
+        unknown_codes: [],
+        notice: null,
+      },
+    );
+
+    // Warm enrichments (vote_codes PAN cause label, amendment_fates Tombé -> fell) and remaining code topics work.
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'vote_codes', codes: ['PAN'] }), {
+      items: [{ chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' }],
+      unknown_codes: [],
+      notice: null,
+    });
+    readSuccess(
+      await runToolContract(listReferenceTool, { topic: 'amendment_fates', codes: ['Tombé'] }),
+      {
+        items: [{ chamber: 'assemblee', code: 'Tombé', label: 'Tombé', fate: 'fell' }],
+        unknown_codes: [],
+        notice: null,
+      },
+    );
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'procedures', codes: ['1'] }), {
+      items: [expect.objectContaining({ code: '1', procedure: 'PJL' })],
+      unknown_codes: [],
+      notice: null,
+    });
+    readSuccess(
+      await runToolContract(listReferenceTool, { topic: 'organ_types', codes: ['COMPER'] }),
+      {
+        items: [expect.objectContaining({ code: 'COMPER', label: 'Commission permanente' })],
+        unknown_codes: [],
+        notice: null,
+      },
+    );
+
+    // Mixed known/unknown codes preserve request order for unknown_codes and emit recovery notice.
+    const mixed = await runToolContract(listReferenceTool, {
+      topic: 'act_codes',
+      codes: ['NOPE_B', 'DEPOT', ' NOPE_A ', 'NOPE_B'],
+    });
+    expect(
+      readSuccess(mixed, {
+        topic: 'act_codes',
+        items: [
+          { chamber: 'assemblee', code: 'DEPOT', label: 'Dépôt', parent: { code: 'LECTURE' } },
+        ],
+        unknown_codes: ['NOPE_B', 'NOPE_A'],
+        notice: expect.stringContaining('frparl_list_reference'),
+      }),
+    ).toContain('without codes');
+
+    // Exact case-sensitive matching: lowercase does not match uppercase code.
+    readSuccess(
+      await runToolContract(listReferenceTool, { topic: 'act_codes', codes: ['depot'] }),
+      {
+        items: [],
+        unknown_codes: ['depot'],
+        notice: expect.stringContaining('frparl_list_reference'),
+      },
+    );
+
+    // Omitting codes or passing empty/blank arrays omits unknown_codes and is byte-identical across all 9 topics.
+    const allTopics = [
+      'identifiers',
+      'coverage',
+      'data_status',
+      'groups',
+      'procedures',
+      'act_codes',
+      'vote_codes',
+      'organ_types',
+      'amendment_fates',
+    ] as const;
+    for (const topic of allTopics) {
+      const baseline = await runToolContract(listReferenceTool, { topic });
+      expect(baseline.isError).toBeFalsy();
+      expect(Object.hasOwn(baseline.structuredContent ?? {}, 'unknown_codes')).toBe(false);
+      for (const codes of [[], [''], ['  ', '\t']]) {
+        const res = await runToolContract(listReferenceTool, { topic, codes });
+        expect(res.structuredContent).toEqual(baseline.structuredContent);
+        expect(res.content).toEqual(baseline.content);
+      }
+    }
+
+    // Non-blank codes on non-code topics throw invalid_selector naming all six code-keyed topics.
+    for (const topic of ['identifiers', 'coverage', 'data_status'] as const) {
+      const err = await runToolContract(listReferenceTool, { topic, codes: ['SOC'] });
+      const text = readError(
+        err,
+        JsonRpcErrorCode.ValidationError,
+        'groups, procedures, act_codes, vote_codes, organ_types, amendment_fates',
+        'invalid_selector',
+      );
+      expect(err.structuredContent).toMatchObject({
+        error: {
+          data: {
+            field: 'codes',
+            reason: 'invalid_selector',
+            recovery: { hint: expect.stringContaining('act_codes') },
+          },
+        },
+      });
+      expect(text).toContain('act_codes');
+    }
+  });
 });
 
 describe('cold mirror', () => {
   toolSnapshot(false);
 
-  it('returns immutable vote codes before the first import', async () => {
-    readSuccess(await runToolContract(listReferenceTool, { topic: 'vote_codes' }), {
+  it('returns immutable vote codes before the first import and filters them when codes are supplied', async () => {
+    const full = await runToolContract(listReferenceTool, { topic: 'vote_codes' });
+    readSuccess(full, {
       topic: 'vote_codes',
       items: expect.arrayContaining([
         expect.objectContaining({ chamber: 'senat', code: '1', label: 'Pour' }),
       ]),
     });
+    expect(Object.hasOwn(full.structuredContent ?? {}, 'unknown_codes')).toBe(false);
+
+    expect(
+      readSuccess(
+        await runToolContract(listReferenceTool, {
+          topic: 'vote_codes',
+          codes: ['1', 'PAN', 'MISSING'],
+        }),
+        {
+          topic: 'vote_codes',
+          items: [
+            { chamber: 'senat', code: '1', label: 'Pour' },
+            { chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' },
+          ],
+          unknown_codes: ['MISSING'],
+          notice: expect.stringContaining('mirror:init'),
+        },
+      ),
+    ).toContain('mirror:init');
+
+    for (const topic of [
+      'groups',
+      'procedures',
+      'act_codes',
+      'organ_types',
+      'amendment_fates',
+    ] as const) {
+      expect(
+        readSuccess(await runToolContract(listReferenceTool, { topic, codes: ['SOC'] }), {
+          topic,
+          items: [],
+          unknown_codes: ['SOC'],
+          notice: expect.stringContaining('mirror:init'),
+        }),
+      ).toContain('mirror:init');
+    }
+
+    for (const topic of ['identifiers', 'coverage', 'data_status'] as const) {
+      readError(
+        await runToolContract(listReferenceTool, { topic, codes: ['SOC'] }),
+        JsonRpcErrorCode.ValidationError,
+        'act_codes',
+        'invalid_selector',
+      );
+    }
   });
 
   it('keeps identifiers and coverage available before the first import', async () => {

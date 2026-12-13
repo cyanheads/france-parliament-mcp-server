@@ -1,4 +1,4 @@
-/** @fileoverview Resolve Sénat roster labels to geographic codes and the overseas electorate's election code. */
+/** @fileoverview Resolve full INSEE department and Sénat-represented overseas territory names to geographic codes. */
 import { tokens } from './text.js';
 
 /** The Interior Ministry labels the overseas Sénat electorate 99 in its election results. */
@@ -107,6 +107,7 @@ const constituencies = [
   ['972', 'Martinique'],
   ['973', 'Guyane'],
   ['974', 'La Réunion'],
+  ['974', 'Réunion'],
   ['976', 'Mayotte'],
   ['975', 'Saint-Pierre-et-Miquelon'],
   ['977', 'Saint-Barthélemy'],

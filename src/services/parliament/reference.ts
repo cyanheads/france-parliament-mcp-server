@@ -10,13 +10,10 @@ import { readSourceStatus, type SourceStatus, withSnapshot } from '../mirror/cat
 import { publicationBase, sources } from '../mirror/source-files.js';
 import { recoverFallenFate } from './amendment-fates.js';
 import { dossierActivity, dossierCoverage } from './dossier-activity.js';
-import { identifierGuide } from './identifiers.js';
+import { identifierGuide, invalid } from './identifiers.js';
 import { type Coverage, type Data, record, records } from './queries.js';
 
-export const topics = [
-  'identifiers',
-  'coverage',
-  'data_status',
+const codeTopics = [
   'groups',
   'procedures',
   'act_codes',
@@ -24,6 +21,10 @@ export const topics = [
   'organ_types',
   'amendment_fates',
 ] as const;
+const codeTopicSet = new Set<string>(codeTopics);
+const codeTopicsList = codeTopics.join(', ');
+
+export const topics = ['identifiers', 'coverage', 'data_status', ...codeTopics] as const;
 const baseline: Data[] = [
   {
     chamber: 'assemblee',
@@ -154,7 +155,25 @@ const baselineVoteCodes = [
   ].map(([code, label]) => ({ chamber: 'assemblee', code, label })),
 ];
 
-export async function listReference(topic: Topic) {
+function normalizeCodes(codes: readonly string[] | undefined): Set<string> | undefined {
+  if (!codes) return undefined;
+  const normalized = new Set<string>();
+  for (const raw of codes) {
+    const trimmed = raw.trim();
+    if (trimmed) normalized.add(trimmed);
+  }
+  return normalized.size ? normalized : undefined;
+}
+
+export async function listReference(topic: Topic, codes?: readonly string[]) {
+  const requestedCodes = normalizeCodes(codes);
+  if (requestedCodes && !codeTopicSet.has(topic)) {
+    invalid(
+      'codes',
+      `codes lookup is only supported for ${codeTopicsList}.`,
+      `Use codes with ${codeTopicsList}, or omit codes to inspect ${topic}.`,
+    );
+  }
   const cold =
     'Mirror has not completed its first import. Run npx -y @cyanheads/france-parliament-mcp-server mirror:init.';
   if (topic === 'identifiers' || topic === 'data_status') {
@@ -189,5 +208,27 @@ export async function listReference(topic: Topic) {
       : topic === 'vote_codes' && !result
         ? baselineVoteCodes
         : observed;
-  return { topic, items, sources: result?.sources ?? [], notice: result ? null : cold };
+  if (!requestedCodes) {
+    return { topic, items, sources: result?.sources ?? [], notice: result ? null : cold };
+  }
+  const matchedCodes = new Set<string>();
+  const filtered = items.filter((item) => {
+    if (!('code' in item) || typeof item.code !== 'string' || !requestedCodes.has(item.code))
+      return false;
+    matchedCodes.add(item.code);
+    return true;
+  });
+  const unknown_codes = [...requestedCodes.difference(matchedCodes)];
+  const notice = !result
+    ? cold
+    : unknown_codes.length
+      ? 'Some requested codes were not found in this table. Call frparl_list_reference without codes to inspect all available codes.'
+      : null;
+  return {
+    topic,
+    items: filtered,
+    unknown_codes,
+    sources: result?.sources ?? [],
+    notice,
+  };
 }

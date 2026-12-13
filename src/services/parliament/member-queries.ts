@@ -12,6 +12,7 @@ import {
   readFamily,
   record,
   records,
+  requireLabelTokens,
   whereIn,
 } from './queries.js';
 import {
@@ -46,23 +47,63 @@ type MemberRow = DbRow & {
 
 const byName = new Intl.Collator('fr', { sensitivity: 'base' });
 const assembleeOverseasDepartmentCode = '099';
+const saintBarthelemyCode = '977';
+const saintMartinCode = '978';
 
-function normalizeDepartmentSelector(value: string): {
+interface DepartmentSelector {
   assembleeCode: string;
+  exactOnly: boolean;
   senatCode: string;
-} {
+}
+
+function normalizeDepartmentSelector(value: string): DepartmentSelector {
+  const namedCode = senateConstituencyCode(value);
+  if (namedCode) {
+    if (namedCode === senateOverseasElectorateCode) {
+      return {
+        assembleeCode: assembleeOverseasDepartmentCode,
+        senatCode: senateOverseasElectorateCode,
+        exactOnly: true,
+      };
+    }
+    return { assembleeCode: namedCode, senatCode: namedCode, exactOnly: true };
+  }
   const upper = value.toUpperCase();
   if (/^[1-9]$/.test(upper)) {
     const padded = `0${upper}`;
-    return { assembleeCode: padded, senatCode: padded };
+    return { assembleeCode: padded, senatCode: padded, exactOnly: false };
   }
   if (upper === senateOverseasElectorateCode || upper === assembleeOverseasDepartmentCode) {
     return {
       assembleeCode: assembleeOverseasDepartmentCode,
       senatCode: senateOverseasElectorateCode,
+      exactOnly: false,
     };
   }
-  return { assembleeCode: upper, senatCode: upper };
+  return { assembleeCode: upper, senatCode: upper, exactOnly: false };
+}
+
+function matchesDepartment(
+  row: MemberRow,
+  department: string,
+  selector: DepartmentSelector,
+): boolean {
+  if (row.chamber === 'assemblee') {
+    const code = row.department_code?.toUpperCase();
+    if (code === selector.assembleeCode) return true;
+    if (!code && senateConstituencyCode(row.department) === selector.senatCode) return true;
+    // Assemblée publishes one joint Saint-Barthélemy et Saint-Martin seat under code 977.
+    if (
+      selector.assembleeCode === saintMartinCode &&
+      (code === saintBarthelemyCode || !code) &&
+      labelMatches('Saint-Martin', row.department)
+    ) {
+      return true;
+    }
+    return !selector.exactOnly && labelMatches(department, row.department);
+  }
+  if (senateConstituencyCode(row.constituency) === selector.senatCode) return true;
+  return !selector.exactOnly && labelMatches(department, row.department, row.constituency);
 }
 
 function committeeMembers(db: SqliteHandle, query: string): Set<string> {
@@ -82,13 +123,31 @@ function committeeMembers(db: SqliteHandle, query: string): Set<string> {
 }
 
 export function searchMembers(input: MemberSearch) {
+  const group = input.group?.trim() || undefined;
+  const department = input.department?.trim() || undefined;
+  const committee = input.committee?.trim() || undefined;
+  requireLabelTokens(
+    'group',
+    group,
+    'Provide a political group code or words from its name, or check frparl_list_reference with topic groups.',
+  );
+  requireLabelTokens(
+    'department',
+    department,
+    'Provide a department or Sénat constituency name or code (such as 69, Rhône, 2A, or 99 for French citizens abroad).',
+  );
+  requireLabelTokens(
+    'committee',
+    committee,
+    'Provide a committee identifier or words from its French name.',
+  );
   return readFamily('members', input.chamber, (db) => {
     const f = new Filters();
     f.add("m.status IN ('current','former')");
     f.fts('members', input.query, 'm.rowid');
     f.eq('m.chamber', input.chamber);
     f.eq('m.status', input.status);
-    const committees = input.committee ? committeeMembers(db, input.committee) : undefined;
+    const committees = committee ? committeeMembers(db, committee) : undefined;
     // Label selectors filter in JS, so ordering happens here rather than in SQL.
     const rows = db
       .prepare<MemberRow>(`SELECT m.id,m.chamber,m.name,m.group_code,m.group_name,m.department,m.constituency,m.first_date,m.last_date,m.status,m.official_url,
@@ -96,22 +155,12 @@ export function searchMembers(input: MemberSearch) {
       CASE WHEN m.chamber='senat' THEN b.an_id ELSE b.sn_id END other_id
       FROM members m LEFT JOIN member_bridge b ON b.an_id=m.id OR b.sn_id=m.id ${f.sql}`)
       .all(...f.args);
-    const department = input.department?.trim();
-    const departmentCodes = department ? normalizeDepartmentSelector(department) : undefined;
+    const departmentSelector = department ? normalizeDepartmentSelector(department) : undefined;
     const hits = rows.filter((row) => {
       if (committees && !committees.has(row.id)) return false;
-      if (input.group && !labelMatches(input.group, row.group_code, row.group_name)) return false;
-      if (!department || !departmentCodes) return true;
-      if (row.chamber === 'assemblee') {
-        return (
-          labelMatches(department, row.department) ||
-          row.department_code?.toUpperCase() === departmentCodes.assembleeCode
-        );
-      }
-      return (
-        labelMatches(department, row.department, row.constituency) ||
-        senateConstituencyCode(row.constituency) === departmentCodes.senatCode
-      );
+      if (group && !labelMatches(group, row.group_code, row.group_name)) return false;
+      if (!department || !departmentSelector) return true;
+      return matchesDepartment(row, department, departmentSelector);
     });
     hits.sort(
       (a, b) =>

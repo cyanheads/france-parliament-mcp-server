@@ -3,6 +3,7 @@
  * @module mcp-server/tools/definitions/list-reference
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { listReference, topics } from '../../../services/parliament/reference.js';
 import { credits, readOnly, render } from '../parliament-tool.js';
 
@@ -59,21 +60,48 @@ const entry = z
 
 export const listReferenceTool = tool('frparl_list_reference', {
   description:
-    'Look up parliamentary identifiers, political groups, procedures, act codes, vote codes, organ types and amendment fates. Use coverage for historical scope and data_status for source revisions and readiness.',
+    'Look up parliamentary identifiers, political groups, procedures, act codes, vote codes, organ types and amendment fates, optionally filtered to specific codes. Use coverage for historical scope and data_status for source revisions and readiness.',
   annotations: readOnly,
+  errors: [
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_selector',
+      when: 'Non-blank codes are supplied for identifiers, coverage, or data_status.',
+      recovery:
+        'Use codes only with groups, procedures, act_codes, vote_codes, organ_types, or amendment_fates, or omit codes for the full table.',
+      thrownBy: 'service',
+    },
+  ],
   input: z.object({
     topic: z.enum(topics).describe('Reference table or mirror status to return.'),
+    codes: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Exact reference codes to look up in groups, procedures, act_codes, vote_codes, organ_types, or amendment_fates. Omit or pass empty to return the full table.',
+      ),
   }),
   output: z.object({
     topic: z.enum(topics).describe('Selected topic.'),
     items: z.array(entry).describe('Entries in the selected reference table.'),
+    unknown_codes: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Requested codes absent from the selected reference table, in request order. Present only when non-blank codes were supplied.',
+      ),
     sources: credits,
   }),
   enrichment: {
-    notice: z.string().nullable().describe('Initialization guidance when the mirror is cold.'),
+    notice: z
+      .string()
+      .nullable()
+      .describe(
+        'Initialization guidance when the mirror is cold, or recovery guidance when requested codes were not found.',
+      ),
   },
-  async handler({ topic }, ctx) {
-    const { notice, ...result } = await listReference(topic);
+  async handler({ topic, codes }, ctx) {
+    const { notice, ...result } = await listReference(topic, codes);
     ctx.enrich({ notice });
     return result;
   },

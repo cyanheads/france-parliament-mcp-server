@@ -213,3 +213,10 @@ export function labelMatches(input: string, ...values: (string | null | undefine
     )
   );
 }
+
+/** Reject a non-blank label selector whose folded text contains no searchable alphanumeric tokens. */
+export function requireLabelTokens(field: string, value: string | undefined, hint: string): void {
+  if (value !== undefined && tokens(value).length === 0) {
+    invalid(field, `Use at least one searchable word for ${field}.`, hint);
+  }
+}
