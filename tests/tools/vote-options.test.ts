@@ -1,4 +1,5 @@
 /** @fileoverview Named dissent filtering and vote group summaries over a published snapshot. */
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
@@ -103,19 +104,242 @@ describe('vote result options', () => {
       'The offset is past the last named position. Start again at offset 0.',
     );
     const empty = await runToolContract(getVoteTool, { ...input, position: 'pour' });
-    expect(read(empty).vote).toMatchObject({
+    const emptyData = read(empty);
+    expect(emptyData.vote).toMatchObject({
       positions: [],
       positions_total: 0,
       next_offset: null,
+      comparable_positions: 1,
+      not_comparable_positions: 0,
     });
+    expect(emptyData.notices.some((notice: string) => notice.includes('comparable'))).toBe(false);
     const recovery = 'To search all named positions, omit against_group, group and position.';
     expect(JSON.stringify(empty.content)).toContain(recovery);
     const unknown = await runToolContract(getVoteTool, { ...input, group: 'UNKNOWN' });
-    expect(read(unknown).vote.positions_total).toBe(0);
-    expect(read(unknown).notices).toContain(`No named positions match these filters. ${recovery}`);
+    const unknownData = read(unknown);
+    expect(unknownData.vote).toMatchObject({
+      positions_total: 0,
+      comparable_positions: 0,
+      not_comparable_positions: 0,
+    });
+    expect(unknownData.notices).toContain(`No named positions match these filters. ${recovery}`);
+    expect(unknownData.notices.some((notice: string) => notice.includes('comparable'))).toBe(false);
     expect(JSON.stringify(unknown.content)).toContain(recovery);
     const ordinary = read(await runToolContract(getVoteTool, { ...input, against_group: false }));
     expect(ordinary.vote.positions_total).toBe(20);
+    expect(ordinary.vote).not.toHaveProperty('comparable_positions');
+    expect(ordinary.vote).not.toHaveProperty('not_comparable_positions');
+
+    const missing = read(
+      await runToolContract(getVoteTool, { id: 'VTANR5L17V999999', against_group: true }),
+    );
+    expect(missing).toMatchObject({ found: false, vote: null });
+    expect(missing).not.toHaveProperty('comparable_positions');
+    expect(missing).not.toHaveProperty('not_comparable_positions');
+  });
+
+  it('reports dissent evaluability on all-PO0, mixed tied Assemblée, and mixed tied Sénat votes', async () => {
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO votes(source_id,revision,chamber,id,number,date,title,outcome,vote_type) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V489','489','2024-12-02','Scrutin PO0','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V5579','5579','2026-02-19','Scrutin mixte AN','adopted','ordinaire'),
+          ('fixture','v1','senat','scr2006-106','106','2007-02-15','Scrutin mixte Sénat','adopted',NULL);
+        INSERT INTO vote_groups(source_id,revision,chamber,vote_id,group_key,group_code,label,majority,provenance,pour,contre,abstention,non_votant) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V489','PO0:0',NULL,NULL,'contre','published',0,4,0,0),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PO845407:0','EPR','Ensemble pour la République','pour','published',2,1,0,0),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PO845485:1','LIOT','Libertés, Indépendants, Outre-mer et Territoires','contre','published',0,1,1,0),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PO840056:2','NI','Non inscrit','pour','published',1,0,0,0),
+          ('fixture','v1','senat','scr2006-106','UMP','UMP','Groupe UMP','pour','derived',2,1,0,0),
+          ('fixture','v1','senat','scr2006-106','RDSE','RDSE','Groupe RDSE',NULL,'derived',0,1,1,0),
+          ('fixture','v1','senat','scr2006-106','NI','NI','Non inscrits','pour','derived',1,0,0,0),
+          ('fixture','v1','senat','scr2006-106','unresolved',NULL,NULL,NULL,'derived',1,0,0,0);
+        INSERT INTO vote_positions(source_id,revision,chamber,vote_id,member_id,position,group_key,group_code,cause,status,detail) VALUES
+          -- All-PO0 Assemblée: 2 dated EPR, 1 null group_code (all not comparable), 1 dated NI (excluded), 1 PAN non-vote (excluded)
+          ('fixture','v1','assemblee','VTANR5L17V489','PA1','contre',NULL,'EPR',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V489','PA2','pour',NULL,'EPR',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V489','PA3','contre',NULL,NULL,NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V489','PA4','contre',NULL,'NI',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V489','PA5','non_votant',NULL,'EPR','PAN',NULL,NULL),
+          -- Mixed tied Assemblée: 3 EPR comparable (1 dissent PA12), 2 LIOT tied (not comparable), 1 NI (excluded), 1 PSE non-vote (excluded)
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA10','pour','PO845407:0','EPR',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA11','pour','PO845407:0','EPR',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA12','contre','PO845407:0','EPR',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA13','contre','PO845485:1','LIOT',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA14','abstention','PO845485:1','LIOT',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA15','contre','PO840056:2','NI',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V5579','PA16','non_votant','PO845407:0','EPR','PSE',NULL,NULL),
+          -- Mixed tied Sénat: 3 UMP comparable (1 dissent 00003C), 2 RDSE tied, 1 unresolved group, 1 NULL position (4 not comparable),
+          -- 1 NI (excluded), 1 sitting president status_code 8 (excluded), 1 serving Sénat president 77058M on 2007-02-15 (excluded)
+          ('fixture','v1','senat','scr2006-106','00001A','pour',NULL,'UMP',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00002B','pour',NULL,'UMP',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00003C','contre',NULL,'UMP',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00004D','contre',NULL,'RDSE',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00005E','abstention',NULL,'RDSE',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00006F','pour',NULL,NULL,NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00007G',NULL,NULL,'UMP',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','00008H','contre',NULL,'NI',NULL,'Sans statut','{"status_code":"0"}'),
+          ('fixture','v1','senat','scr2006-106','92005M','non_votant',NULL,'UMP',NULL,'Président de séance','{"status_code":"8"}'),
+          ('fixture','v1','senat','scr2006-106','77058M','non_votant',NULL,'UMP',NULL,'Sans statut','{"status_code":"0"}');
+      `);
+    });
+
+    // 1. All-PO0 Assemblée vote
+    const allPo0 = await runToolContract(getVoteTool, {
+      id: 'VTANR5L17V489',
+      against_group: true,
+      positions_limit: 5,
+    });
+    const allPo0Data = read(allPo0);
+    expect(allPo0Data.vote).toMatchObject({
+      positions: [],
+      positions_total: 0,
+      next_offset: null,
+      comparable_positions: 0,
+      not_comparable_positions: 3,
+    });
+    expect(allPo0Data.notices).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('0 comparable'),
+        'No named positions match these filters. To search all named positions, omit against_group, group and position.',
+      ]),
+    );
+    expect(JSON.stringify(allPo0.content)).toContain('0 comparable');
+
+    // 2. Mixed tied Assemblée vote across pages including offset past end
+    for (const offset of [0, 1]) {
+      const mixedAn = await runToolContract(getVoteTool, {
+        id: 'VTANR5L17V5579',
+        against_group: true,
+        positions_limit: 1,
+        offset,
+      });
+      const mixedAnData = read(mixedAn);
+      expect(mixedAnData.vote).toMatchObject({
+        positions_total: 1,
+        comparable_positions: 3,
+        not_comparable_positions: 2,
+      });
+      expect(mixedAnData.notices).toEqual(
+        expect.arrayContaining([expect.stringContaining('3 comparable positions; 2 eligible')]),
+      );
+      expect(JSON.stringify(mixedAn.content)).toContain('3 comparable positions; 2 eligible');
+    }
+
+    // Filtered to a comparable-only group -> no evaluability notice
+    const eprOnly = read(
+      await runToolContract(getVoteTool, {
+        id: 'VTANR5L17V5579',
+        group: 'EPR',
+        against_group: true,
+      }),
+    );
+    expect(eprOnly.vote).toMatchObject({
+      positions_total: 1,
+      comparable_positions: 3,
+      not_comparable_positions: 0,
+    });
+    expect(eprOnly.notices).toEqual([]);
+
+    // Position filter scoping + singular grammar branches
+    const contreMixed = read(
+      await runToolContract(getVoteTool, {
+        id: 'VTANR5L17V5579',
+        position: 'contre',
+        against_group: true,
+      }),
+    );
+    expect(contreMixed.vote).toMatchObject({
+      positions_total: 1,
+      comparable_positions: 1,
+      not_comparable_positions: 1,
+    });
+    expect(contreMixed.notices).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('1 comparable position; 1 eligible position could not be compared'),
+      ]),
+    );
+
+    const abstentionMixed = read(
+      await runToolContract(getVoteTool, {
+        id: 'VTANR5L17V5579',
+        position: 'abstention',
+        against_group: true,
+      }),
+    );
+    expect(abstentionMixed.vote).toMatchObject({
+      positions_total: 0,
+      comparable_positions: 0,
+      not_comparable_positions: 1,
+    });
+    expect(abstentionMixed.notices).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('0 comparable positions; 1 eligible position lacks'),
+      ]),
+    );
+
+    // 3. Mixed tied Sénat vote: unfiltered, tied RDSE group, and NI-only slice
+    const mixedSn = await runToolContract(getVoteTool, {
+      id: 'scr2006-106',
+      against_group: true,
+    });
+    const mixedSnData = read(mixedSn);
+    expect(mixedSnData.vote).toMatchObject({
+      positions_total: 1,
+      comparable_positions: 3,
+      not_comparable_positions: 4,
+    });
+    expect(mixedSnData.notices).toEqual(
+      expect.arrayContaining([expect.stringContaining('3 comparable positions; 4 eligible')]),
+    );
+    expect(JSON.stringify(mixedSn.content)).toContain('3 comparable positions; 4 eligible');
+
+    const rdseOnly = await runToolContract(getVoteTool, {
+      id: 'scr2006-106',
+      group: 'RDSE',
+      against_group: true,
+    });
+    const rdseData = read(rdseOnly);
+    expect(rdseData.vote).toMatchObject({
+      positions: [],
+      positions_total: 0,
+      comparable_positions: 0,
+      not_comparable_positions: 2,
+    });
+    expect(rdseData.notices).toEqual(
+      expect.arrayContaining([expect.stringContaining('0 comparable')]),
+    );
+    expect(JSON.stringify(rdseOnly.content)).toContain('0 comparable');
+
+    const niOnly = read(
+      await runToolContract(getVoteTool, {
+        id: 'scr2006-106',
+        group: 'NI',
+        against_group: true,
+      }),
+    );
+    expect(niOnly.vote).toMatchObject({
+      positions: [],
+      positions_total: 0,
+      comparable_positions: 0,
+      not_comparable_positions: 0,
+    });
+    expect(niOnly.notices.some((notice: string) => notice.includes('comparable'))).toBe(false);
+  });
+
+  it('documents accepted dossier forms on frparl_search_votes dossier_id without adding JSON schema patterns', () => {
+    const description = searchVotesTool.input.shape.dossier_id.description ?? '';
+    expect(description).toContain('DLR');
+    expect(description).toContain('signet');
+    expect(description).toContain('URL');
+    expect(description).toContain('not');
+    const schema = z.toJSONSchema(searchVotesTool.input, { io: 'input' }) as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    const dossierProp = schema.properties?.dossier_id;
+    expect(dossierProp).toBeDefined();
+    expect(dossierProp).not.toHaveProperty('pattern');
+    expect(dossierProp).not.toHaveProperty('minLength');
   });
 
   it('attaches compact groups to mixed chamber pages without changing search rows', async () => {

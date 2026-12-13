@@ -6,14 +6,18 @@ import { getVoteTool } from '../../src/mcp-server/tools/definitions/get-vote.too
 import { searchVotesTool } from '../../src/mcp-server/tools/definitions/search-votes.tool.js';
 import { editToolSnapshot, toolSnapshot } from '../helpers/tool-snapshot.js';
 
-function checkPage(result: Awaited<ReturnType<typeof runToolContract>>, expected: object) {
-  expect(result.isError).toBeFalsy();
-  expect(result.structuredContent).toMatchObject(expected);
+function renderedJson(result: Awaited<ReturnType<typeof runToolContract>>): unknown {
   const body = result.content[0];
   if (body?.type !== 'text') throw new Error('Expected a text block.');
   const match = /^```json\n([^\n]+)\n```/.exec(body.text);
   if (!match?.[1]) throw new Error('Expected a fenced JSON object.');
-  expect(JSON.parse(match[1])).toMatchObject(expected);
+  return JSON.parse(match[1]);
+}
+
+function checkPage(result: Awaited<ReturnType<typeof runToolContract>>, expected: object) {
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toMatchObject(expected);
+  expect(renderedJson(result)).toMatchObject(expected);
 }
 
 function checkNotice(result: Awaited<ReturnType<typeof runToolContract>>, message: string) {
@@ -537,5 +541,151 @@ describe('member departures from the group majority', () => {
         ],
       },
     });
+  });
+
+  it('omits dissent evaluability fields when against_group is omitted or false', async () => {
+    for (const args of [
+      { member_id: 'PA795318' },
+      { member_id: 'PA795318', against_group: false },
+    ] as const) {
+      const result = await runToolContract(searchVotesTool, args);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).not.toHaveProperty('comparable_positions');
+      expect(result.structuredContent).not.toHaveProperty('not_comparable_positions');
+      const rendered = renderedJson(result);
+      expect(rendered).not.toHaveProperty('comparable_positions');
+      expect(rendered).not.toHaveProperty('not_comparable_positions');
+    }
+  });
+
+  it('reports comparable and not-comparable counts and notices on member dissent searches across pages and filters', async () => {
+    // PA795318 has 7 positions in beforeEach: 3 comparable (129 conformist, 128 & 120 dissent)
+    // and 4 not comparable (127 tied, 126 zero, 125 incomplete, 119 anonymous PO0).
+    for (const offset of [0, 1, 2]) {
+      const res = await runToolContract(searchVotesTool, {
+        member_id: 'PA795318',
+        against_group: true,
+        limit: 1,
+        offset,
+      });
+      checkPage(res, {
+        total: 2,
+        comparable_positions: 3,
+        not_comparable_positions: 4,
+      });
+      expect(res.structuredContent).toHaveProperty(
+        'notices',
+        expect.arrayContaining([expect.stringContaining('3 comparable')]),
+      );
+      expect(JSON.stringify(res.content)).toContain('4 eligible positions could not be compared');
+    }
+
+    // Filter to only not-comparable votes (125, 126, 127) -> zero comparable notice + empty notice.
+    const noneComparable = await runToolContract(searchVotesTool, {
+      member_id: 'PA795318',
+      against_group: true,
+      from_date: '2026-10-25',
+      to_date: '2026-10-27',
+    });
+    checkPage(noneComparable, {
+      items: [],
+      total: 0,
+      next_offset: null,
+      comparable_positions: 0,
+      not_comparable_positions: 3,
+    });
+    expect(noneComparable.structuredContent).toHaveProperty(
+      'notices',
+      expect.arrayContaining([
+        expect.stringContaining('0 comparable'),
+        'Try the French vote title or broaden the dates. Some roll calls lack a dossier link.',
+      ]),
+    );
+    expect(JSON.stringify(noneComparable.content)).toContain('0 comparable');
+
+    // Position filter scoping on against_group search
+    const contreOnly = await runToolContract(searchVotesTool, {
+      member_id: 'PA795318',
+      position: 'contre',
+      against_group: true,
+    });
+    checkPage(contreOnly, {
+      items: [],
+      total: 0,
+      comparable_positions: 1,
+      not_comparable_positions: 4,
+    });
+    expect(contreOnly.structuredContent).toHaveProperty(
+      'notices',
+      expect.arrayContaining([
+        expect.stringContaining('1 comparable position; 4 eligible positions'),
+      ]),
+    );
+
+    // Filter to only comparable votes (128, 129) -> not_comparable_positions: 0 and NO evaluability notice.
+    const allComparable = await runToolContract(searchVotesTool, {
+      member_id: 'PA795318',
+      against_group: true,
+      from_date: '2026-10-28',
+      to_date: '2026-10-29',
+    });
+    checkPage(allComparable, {
+      total: 1,
+      comparable_positions: 2,
+      not_comparable_positions: 0,
+    });
+    expect(
+      (allComparable.structuredContent as { notices: string[] }).notices.some((n) =>
+        n.includes('comparable'),
+      ),
+    ).toBe(false);
+
+    // Member search across PO0 votes, dated NI, institutional non-vote, and NULL position.
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO votes(source_id,revision,chamber,id,date,outcome,vote_type) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V490','2024-12-02','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V489','2024-12-02','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V491','2024-12-02','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V492','2024-12-02','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V493','2024-12-02','rejected','ordinaire'),
+          ('fixture','v1','assemblee','VTANR5L17V494','2024-12-02','rejected','ordinaire');
+        INSERT INTO vote_groups(source_id,revision,chamber,vote_id,group_key,group_code,majority,provenance,pour,contre,abstention) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V490','PO845407:0','EPR','contre','published',0,5,0),
+          ('fixture','v1','assemblee','VTANR5L17V493','PO845407:0','EPR','contre','published',0,5,0),
+          ('fixture','v1','assemblee','VTANR5L17V494','PO845407:0','EPR','contre','published',0,5,0);
+        INSERT INTO vote_positions(source_id,revision,chamber,vote_id,member_id,position,group_key,group_code,cause) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V490','PA267200','contre','PO845407:0','EPR',NULL),
+          ('fixture','v1','assemblee','VTANR5L17V489','PA267200','contre',NULL,'EPR',NULL),
+          ('fixture','v1','assemblee','VTANR5L17V491','PA267200','contre',NULL,'NI',NULL),
+          ('fixture','v1','assemblee','VTANR5L17V492','PA267200','contre',NULL,NULL,NULL),
+          ('fixture','v1','assemblee','VTANR5L17V493','PA267200','non_votant','PO845407:0','EPR','PAN'),
+          ('fixture','v1','assemblee','VTANR5L17V494','PA267200',NULL,'PO845407:0','EPR',NULL);
+      `);
+    });
+    // Eligible: 490 (comparable), 489 (PO0 dated EPR -> not comparable), 492 (PO0 null group -> not comparable),
+    // 494 (NULL position -> not comparable). Excluded: 491 (PO0 dated NI), 493 (PAN non-vote).
+    const po0Search = await runToolContract(searchVotesTool, {
+      member_id: 'PA267200',
+      against_group: true,
+      from_date: '2024-12-02',
+      to_date: '2024-12-02',
+    });
+    checkPage(po0Search, {
+      items: [],
+      total: 0,
+      next_offset: null,
+      comparable_positions: 1,
+      not_comparable_positions: 3,
+    });
+    expect(po0Search.structuredContent).toHaveProperty(
+      'notices',
+      expect.arrayContaining([
+        expect.stringContaining('1 comparable position; 3 eligible positions'),
+      ]),
+    );
+    expect(JSON.stringify(po0Search.content)).toContain(
+      '1 comparable position; 3 eligible positions',
+    );
   });
 });

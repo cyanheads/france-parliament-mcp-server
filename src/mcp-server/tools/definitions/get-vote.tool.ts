@@ -9,7 +9,7 @@ import {
   invalid,
   sessionStart,
 } from '../../../services/parliament/identifiers.js';
-import { getVote } from '../../../services/parliament/vote-queries.js';
+import { dissentEvaluabilityNotice, getVote } from '../../../services/parliament/vote-queries.js';
 import {
   jsonRecord,
   offset,
@@ -122,6 +122,20 @@ export const getVoteTool = tool('frparl_get_vote', {
           .nullable()
           .optional()
           .describe('Start the next positions page here. Null at the end.'),
+        comparable_positions: z
+          .int()
+          .nonnegative()
+          .optional()
+          .describe(
+            'Eligible positions matching the other filters with a known group and group majority when against_group is true, before paging.',
+          ),
+        not_comparable_positions: z
+          .int()
+          .nonnegative()
+          .optional()
+          .describe(
+            'Eligible positions matching the other filters lacking a usable group majority comparison when against_group is true (anonymous Assemblée PO0 blocks, ties, incomplete tallies, unresolved groups, or missing positions), before paging.',
+          ),
       })
       .nullable()
       .describe('Full vote detail and a page of positions, or null for an unknown vote.'),
@@ -152,6 +166,11 @@ export const getVoteTool = tool('frparl_get_vote', {
           ? 'No named positions match these filters. To search all named positions, omit against_group, group and position.'
           : 'No named positions match these filters. Try removing the position or group filter.',
       );
+    const evaluabilityNotice = dissentEvaluabilityNotice(
+      result.vote?.comparable_positions,
+      result.vote?.not_comparable_positions,
+    );
+    if (evaluabilityNotice) notices.push(evaluabilityNotice);
     ctx.enrich({
       next_offset: typeof result.vote?.next_offset === 'number' ? result.vote.next_offset : null,
       effective_limit: limit,

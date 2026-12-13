@@ -327,6 +327,107 @@ describe('published groups', () => {
     });
   });
 
+  it('keeps blank group selectors omitted and accepts alphanumeric tokens with punctuation on vote detail', async () => {
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO votes(source_id,revision,chamber,id,number,date,title,outcome,vote_type) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V600','600','2025-05-01','Scrutin LFI','adopted','ordinaire');
+        INSERT INTO vote_groups(source_id,revision,chamber,vote_id,group_key,group_code,label,majority,provenance,pour,contre,abstention) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V600','PO845413:0','LFI-NFP','La France insoumise - Nouveau Front Populaire','pour','published',2,0,0);
+        INSERT INTO vote_positions(source_id,revision,chamber,vote_id,member_id,position,group_key,group_code) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V600','PA10','pour','PO845413:0','LFI-NFP'),
+          ('fixture','v1','assemblee','VTANR5L17V600','PA11','contre','PO20','ECO');
+      `);
+    });
+
+    for (const group of ['', '   ']) {
+      expectResult(await runToolContract(getVoteTool, { id: 'VTANR5L17V600', group }), {
+        found: true,
+        vote: { positions_total: 2 },
+      });
+      expectResult(await runToolContract(getVoteTool, { id: 'scr2024-7', group }), {
+        found: true,
+        vote: { positions_total: 4 },
+      });
+    }
+
+    expectResult(await runToolContract(getVoteTool, { id: 'VTANR5L17V600', group: 'LFI-NFP' }), {
+      found: true,
+      vote: {
+        positions: [expect.objectContaining({ member_id: 'PA10', group_code: 'LFI-NFP' })],
+        positions_total: 1,
+      },
+    });
+
+    expectResult(await runToolContract(getVoteTool, { id: 'VTANR5L17V600', group: '2A!' }), {
+      found: true,
+      vote: { positions: [], positions_total: 0 },
+    });
+  });
+
+  it('rejects punctuation-only group selectors up front with a group-specific recovery hint', async () => {
+    await editToolSnapshot((db) => {
+      db.exec(`
+        INSERT INTO votes(source_id,revision,chamber,id,number,date,title,outcome,vote_type) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V601','601','2025-05-02','Scrutin vide','adopted','ordinaire');
+      `);
+    });
+
+    for (const selector of [
+      { id: 'VTANR5L17V25' },
+      { id: 'scr2024-7' },
+      { session: '2024', number: 7 },
+      { id: 'VTANR5L17V999999' },
+      { id: 'scr2024-999' },
+      { id: 'VTANR5L17V601' },
+    ]) {
+      for (const group of ['--', '-', '.', '   ---   ']) {
+        const result = await runToolContract(getVoteTool, { ...selector, group });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.ValidationError,
+            data: {
+              field: 'group',
+              reason: 'invalid_selector',
+              recovery: {
+                hint: expect.stringContaining('group'),
+              },
+            },
+          },
+        });
+        const rendered = text(result);
+        expect(rendered).toContain('invalid_selector');
+        expect(rendered).not.toContain('supply both Sénat session and number');
+      }
+    }
+  });
+
+  it('reports unresolved Sénat positions as not comparable under against_group', async () => {
+    const result = await runToolContract(getVoteTool, {
+      id: voteUrl,
+      group: 'unresolved',
+      against_group: true,
+    });
+    expectResult(result, {
+      vote: {
+        positions: [],
+        positions_total: 0,
+        next_offset: null,
+        comparable_positions: 0,
+        not_comparable_positions: 2,
+      },
+    });
+    expect(result.structuredContent).toHaveProperty(
+      'notices',
+      expect.arrayContaining([
+        expect.stringContaining('0 comparable'),
+        'No named positions match these filters. To search all named positions, omit against_group, group and position.',
+      ]),
+    );
+    expect(text(result)).toContain('0 comparable');
+  });
+
   it('enriches warm Assemblée causePositionVote labels while keeping other vote codes intact', async () => {
     await editToolSnapshot((db) => {
       db.exec(`

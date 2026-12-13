@@ -9,6 +9,7 @@ import {
   dispatchSearch,
   searchUnavailableError,
 } from '../../../services/parliament/search-dispatch.js';
+import { dissentEvaluabilityNotice } from '../../../services/parliament/vote-queries.js';
 import {
   chamber,
   dates,
@@ -121,7 +122,22 @@ const output = pageOutput(
         .describe('Source of the group majority when filtering by member.'),
     })
     .describe('Roll-call summary, with voting position fields when filtered by member.'),
-);
+).extend({
+  comparable_positions: z
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      'Eligible matching positions with a known group and group majority when against_group is true, across all pages.',
+    ),
+  not_comparable_positions: z
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      'Eligible matching positions lacking a usable group majority comparison when against_group is true (anonymous Assemblée PO0 blocks, ties, incomplete tallies, unresolved groups, or missing positions), across all pages.',
+    ),
+});
 
 export const searchVotesTool = tool('frparl_search_votes', {
   description:
@@ -146,7 +162,9 @@ export const searchVotesTool = tool('frparl_search_votes', {
   input: z.object({
     query,
     chamber,
-    dossier_id: optionalText('Official dossier URL or ID from frparl_search_dossiers.'),
+    dossier_id: optionalText(
+      'Assemblée DLR UID, Sénat signet, or official dossier URL from frparl_search_dossiers (not a vote, member, text, or amendment ID).',
+    ),
     include_groups: z
       .boolean()
       .optional()
@@ -179,17 +197,21 @@ export const searchVotesTool = tool('frparl_search_votes', {
       { family: 'votes', input: { ...input, limit } },
       ctx.signal,
     );
-    ctx.enrich(
-      searchContext(
-        { ...input, ...result.applied },
-        limit,
-        result,
-        'Try the French vote title or broaden the dates. Some roll calls lack a dossier link.',
-        input.member_id
-          ? 'Assemblée voting records contain named participants. Sénat roll calls generally list the full roster.'
-          : undefined,
-      ),
+    const context = searchContext(
+      { ...input, ...result.applied },
+      limit,
+      result,
+      'Try the French vote title or broaden the dates. Some roll calls lack a dossier link.',
+      input.member_id
+        ? 'Assemblée voting records contain named participants. Sénat roll calls generally list the full roster.'
+        : undefined,
     );
+    const evaluabilityNotice = dissentEvaluabilityNotice(
+      result.comparable_positions,
+      result.not_comparable_positions,
+    );
+    if (evaluabilityNotice) context.notices.push(evaluabilityNotice);
+    ctx.enrich(context);
     return output.parse(result);
   },
   format: render,

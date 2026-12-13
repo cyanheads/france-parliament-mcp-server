@@ -18,6 +18,7 @@ import {
   readFamily,
   record,
   records,
+  requireLabelTokens,
   whereIn,
 } from './queries.js';
 import type { Chamber } from './source-contract.js';
@@ -62,16 +63,65 @@ const senatePresidentOnVoteDate = senatePresidentialTerms
   .map(() => '(p.member_id=? AND v.date BETWEEN ? AND COALESCE(?,v.date))')
   .join(' OR ');
 
+const effectiveMajority = `CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} ELSE g.majority END`;
+
+const dissentEligibleCondition = `COALESCE(p.group_code,'')<>'NI'
+  AND (COALESCE(p.position,'')<>'non_votant' OR NOT COALESCE(CASE p.chamber
+    WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
+    WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
+      OR ${senatePresidentOnVoteDate}
+  END,0))`;
+
+const dissentComparableCondition = `p.group_code IS NOT NULL AND p.position IS NOT NULL AND (${effectiveMajority}) IS NOT NULL`;
+
+interface DissentEvaluability {
+  comparable_positions: number;
+  not_comparable_positions: number;
+}
+
+function dissentEvaluability(
+  db: SqliteHandle,
+  from: string,
+  filters: Filters,
+): DissentEvaluability {
+  const where = filters.sql
+    ? `${filters.sql} AND (${dissentEligibleCondition})`
+    : ` WHERE ${dissentEligibleCondition}`;
+  const row = db
+    .prepare<{ comparable: number | null; not_comparable: number | null }>(
+      `SELECT
+        COALESCE(SUM(CASE WHEN ${dissentComparableCondition} THEN 1 ELSE 0 END),0) comparable,
+        COALESCE(SUM(CASE WHEN ${dissentComparableCondition} THEN 0 ELSE 1 END),0) not_comparable
+      FROM ${from}${where}`,
+    )
+    .get(...filters.args, ...senatePresidentialTerms.flat());
+  return {
+    comparable_positions: row?.comparable ?? 0,
+    not_comparable_positions: row?.not_comparable ?? 0,
+  };
+}
+
+/** Explain unavailable or partial dissent comparisons when eligible positions lack a group majority. */
+export function dissentEvaluabilityNotice(
+  comparable: unknown,
+  notComparable: unknown,
+): string | undefined {
+  if (typeof comparable !== 'number' || typeof notComparable !== 'number' || notComparable <= 0) {
+    return undefined;
+  }
+  const notCompLabel = `${notComparable} eligible ${notComparable === 1 ? 'position' : 'positions'}`;
+  if (comparable === 0) {
+    return `Group dissent could not be evaluated: 0 comparable positions; ${notCompLabel} ${notComparable === 1 ? 'lacks' : 'lack'} a known group or group majority (such as anonymous Assemblée PO0 blocks, ties, incomplete tallies, or unresolved groups).`;
+  }
+  const compLabel = `${comparable} comparable ${comparable === 1 ? 'position' : 'positions'}`;
+  return `Group dissent was evaluated on ${compLabel}; ${notCompLabel} could not be compared because of a missing group or group majority (such as anonymous Assemblée PO0 blocks, ties, incomplete tallies, or unresolved groups).`;
+}
+
 function filterAgainstGroup(filters: Filters): void {
   filters.add(
-    `p.group_code IS NOT NULL
-    AND p.group_code<>'NI'
-    AND p.position<>CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} ELSE g.majority END
-    AND (p.position<>'non_votant' OR NOT COALESCE(CASE p.chamber
-      WHEN 'assemblee' THEN p.cause IN ('PAN','PSE','MG')
-      WHEN 'senat' THEN json_extract(p.detail,'$.status_code') IN ('8','9','10','11')
-        OR ${senatePresidentOnVoteDate}
-    END,0))`,
+    `${dissentEligibleCondition}
+    AND ${dissentComparableCondition}
+    AND p.position<>(${effectiveMajority})`,
     ...senatePresidentialTerms.flat(),
   );
 }
@@ -184,12 +234,16 @@ export function searchVotes(input: VoteSearch) {
     let from = 'votes v';
     let fields =
       "v.id,v.chamber,v.number,v.date,v.title,v.outcome,v.vote_type,v.dossier_id,v.vote_link,v.official_url,json_object('tallies',json_extract(v.detail,'$.tallies')) detail";
+    let evaluability: DissentEvaluability | undefined;
     if (applied.member_id) {
       const ids = linkedIds(db, 'member', applied.member_id);
       from += ` JOIN vote_positions p ON p.chamber=v.chamber AND p.vote_id=v.id ${groupJoin}`;
       f.add(`p.member_id IN (${whereIn(ids)})`, ...ids);
       f.eq('p.position', input.position);
-      if (input.against_group) filterAgainstGroup(f);
+      if (input.against_group) {
+        evaluability = dissentEvaluability(db, from, f);
+        filterAgainstGroup(f);
+      }
       fields += `,p.member_id,p.position,p.delegation,p.cause,p.status,p.group_code,g.majority group_majority,g.provenance majority_provenance,
         CASE p.chamber WHEN 'assemblee' THEN ${countedMajority} END counted_majority`;
     }
@@ -201,7 +255,7 @@ export function searchVotes(input: VoteSearch) {
         if (item.chamber === 'senat') delete item.counted_majority;
       }
     }
-    return { ...result, applied };
+    return { ...result, ...(evaluability ?? {}), applied };
   });
 }
 
@@ -312,6 +366,12 @@ export function getVote(
   },
 ) {
   const id = voteId(value);
+  const group = input.group?.trim() || undefined;
+  requireLabelTokens(
+    'group',
+    group,
+    'Supply a group code or label words from vote.groups or frparl_list_reference with topic groups, or omit group.',
+  );
   const chamber = id.startsWith('scr') ? 'senat' : 'assemblee';
   return readFamily('votes', chamber, (db) => {
     const vote = records(db, 'SELECT * FROM votes WHERE id=?', id)[0];
@@ -319,9 +379,9 @@ export function getVote(
     const f = new Filters();
     f.eq('p.vote_id', id);
     f.eq('p.position', input.position);
-    if (input.group) {
+    if (group) {
       const voteDate = typeof vote.date === 'string' ? vote.date : null;
-      const codes = groupCodes(db, id, chamber, voteDate, input.group);
+      const codes = groupCodes(db, id, chamber, voteDate, group);
       if (!codes.length) f.add('0');
       else if (chamber === 'senat')
         f.add(`COALESCE(p.group_code,'unresolved') IN (${whereIn(codes)})`, ...codes);
@@ -334,8 +394,10 @@ export function getVote(
     }
     let positionSource =
       'vote_positions p LEFT JOIN members m ON m.chamber=p.chamber AND m.id=p.member_id';
+    let evaluability: DissentEvaluability | undefined;
     if (input.against_group) {
       positionSource += ` JOIN votes v ON v.chamber=p.chamber AND v.id=p.vote_id ${groupJoin}`;
+      evaluability = dissentEvaluability(db, positionSource, f);
       filterAgainstGroup(f);
     }
     const positions = page(
@@ -375,6 +437,7 @@ export function getVote(
       positions: positions.items,
       positions_total: positions.total,
       next_offset: positions.next_offset,
+      ...(evaluability ?? {}),
     };
     return { found: true, vote: result };
   });
