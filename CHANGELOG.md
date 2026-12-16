@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.6](changelog/0.2.x/0.2.6.md) — 2026-12-16
+
+Filter amendment searches by lead author or cosigner, flag published corrections on roll-call rows, reject amendment text IDs that no amendment carries with recovery hints, publish the imported Sénat vote codes before the first import, and adopt mcp-ts-core 0.13.27.
+
 ## [0.2.5](changelog/0.2.x/0.2.5.md) — 2026-12-13
 
 Link unlinked ordinary Assemblée votes by sitting, separate adopted Sénat text IDs, add compact dossier timelines, amendment sections, dissent evaluability counts, and reference code lookup.

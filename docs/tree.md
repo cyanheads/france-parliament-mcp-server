@@ -1,6 +1,6 @@
 # france-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 08:52:13
+Generated on: 2026-12-16 10:41:46
 
 ```text
 france-parliament-mcp-server/
@@ -258,6 +258,7 @@ france-parliament-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
