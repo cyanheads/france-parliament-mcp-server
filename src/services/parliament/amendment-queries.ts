@@ -50,6 +50,8 @@ import { tokens } from './text.js';
 interface AmendmentSearch {
   article?: string | undefined;
   author_id?: string | undefined;
+  /** Narrows author_id to filings the member led, or signed without leading. */
+  author_role?: 'lead' | 'cosigner' | undefined;
   chamber?: Chamber | undefined;
   dossier_id?: string | undefined;
   facets?: AmendmentFacet[] | undefined;
@@ -73,6 +75,12 @@ const amendmentBaseColumns =
 export function searchAmendments(input: AmendmentSearch) {
   if (Boolean(input.session) !== Boolean(input.text_number) || (input.text_id && input.session))
     invalid('text_id', 'Select a text with its ID or with both Sénat session and text_number.');
+  if (input.author_role && !input.author_id?.trim())
+    invalid(
+      'author_role',
+      'author_role needs a member ID in author_id.',
+      `Add author_id with the member's ID from frparl_search_members to keep the filings they ${input.author_role === 'lead' ? 'led' : 'cosigned'}, or omit author_role.`,
+    );
   const textNumber = input.text_number ? senatTextNumber(input.text_number) : undefined;
   const session = input.session ? sessionStart(input.session) : undefined;
   const resolvedTextId =
@@ -130,12 +138,24 @@ export function searchAmendments(input: AmendmentSearch) {
       );
     }
     if (applied.author_id) {
+      // The role follows member IDs, not signer role labels, which differ by chamber.
       const ids = linkedIds(db, 'member', applied.author_id);
-      f.add(
-        `a.id IN (SELECT amendment_id FROM amendment_signers WHERE member_id IN (${whereIn(ids)}) UNION SELECT id FROM amendments WHERE author_id IN (${whereIn(ids)}))`,
-        ...ids,
-        ...ids,
-      );
+      const list = whereIn(ids);
+      const signedBy = `SELECT amendment_id FROM amendment_signers WHERE member_id IN (${list})`;
+      if (input.author_role === 'lead') f.add(`a.author_id IN (${list})`, ...ids);
+      else if (input.author_role === 'cosigner')
+        // A filing without author_id was never led by the member; NOT IN alone would drop it.
+        f.add(
+          `a.id IN (${signedBy}) AND (a.author_id IS NULL OR a.author_id NOT IN (${list}))`,
+          ...ids,
+          ...ids,
+        );
+      else
+        f.add(
+          `a.id IN (${signedBy} UNION SELECT id FROM amendments WHERE author_id IN (${list}))`,
+          ...ids,
+          ...ids,
+        );
     }
     if (dossierIds) f.add(`a.dossier_id IN (${whereIn(dossierIds)})`, ...dossierIds);
     const fields = amendmentBaseColumns + (input.include_text ? ',dispositif,expose' : '');

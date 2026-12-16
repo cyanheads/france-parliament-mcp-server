@@ -103,7 +103,7 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
     query,
     chamber,
     text_id: optionalText(
-      'Assemblée document UID or Sénat deposited/commission text ID senat:YYYY:<number> (leading zeros stripped; not a dossier ID or senat:tas: adopted text). Omit when using session and text_number.',
+      'Assemblée document UID of the form <letters>ANR<digit>… (such as PIONANR5L17BTC2915) or Sénat deposited/commission text ID senat:YYYY:<number> (leading zeros stripped). Not a dossier ID or signet, a Sénat text file name, an Assemblée SNR UID for a Sénat text, or a senat:tas: adopted text. Omit when using session and text_number.',
     ),
     session: optionalText(
       'Sénat deposit session start year or consecutive YYYY-YYYY. Pair with text_number.',
@@ -118,8 +118,14 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       'Assemblée DLR UID, Sénat dossier signet, or official dossier URL from frparl_search_dossiers (not a text, vote, member, or amendment ID).',
     ),
     author_id: optionalText(
-      `${identifierGuide.member} Find IDs with frparl_search_members. Matches authors and cosigners.`,
+      `${identifierGuide.member} Find IDs with frparl_search_members. Matches lead authors and cosigners across the member’s linked IDs in both chambers; narrow with author_role.`,
     ),
+    author_role: z
+      .enum(['lead', 'cosigner'])
+      .optional()
+      .describe(
+        'With author_id, keep filings the member led (lead) or signed without leading (cosigner). Omit for both.',
+      ),
     group: optionalText(
       'Political group code. Accepts literal published codes and verified dated Sénat aliases from AMELI and the roster. Historical identities with insufficient or conflicting evidence remain unresolved.',
     ),
@@ -170,10 +176,14 @@ export const searchAmendmentsTool = tool('frparl_search_amendments', {
       { family: 'amendments', input: { ...selectors, facets, limit } },
       ctx.signal,
     );
-    const emptyNotice =
+    const groupNotice =
       input.group && input.chamber !== 'assemblee'
-        ? 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates. For Sénat filings, try the published AMELI group code or a roster code from frparl_list_reference with topic groups. Unverified historical group identities are only searchable by their literal code.'
-        : 'Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.';
+        ? ' For Sénat filings, try the published AMELI group code or a roster code from frparl_list_reference with topic groups. Unverified historical group identities are only searchable by their literal code.'
+        : '';
+    const roleNotice = input.author_role
+      ? ' Omit author_role to match filings the member led and those they cosigned.'
+      : '';
+    const emptyNotice = `Try a text ID instead of a dossier, broaden the filing dates or consult frparl_list_reference amendment_fates.${groupNotice}${roleNotice}`;
     const legacyGroups =
       'This legacy mirror resolves documented Sénat aliases. Other historical spellings stay unresolved until mirror:refresh or mirror:top-up.';
     const context = searchContext(

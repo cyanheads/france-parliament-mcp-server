@@ -12,7 +12,7 @@ export const identifierGuide = {
   vote: 'Assemblée VTANR UID, scrYYYY-N, or official roll-call URL (Assemblée /dyn/<legislature>/scrutins/<number>, Sénat /scrutin-public/YYYY/scrYYYY-N.html).',
   amendment:
     'Assemblée AMANR UID, official Assemblée amendment URL (/dyn/<legislature>/amendements/AMANR…), or senat:amd:<numeric amendment ID>. Filed amendment numbers and Sénat amendment URLs alone are ambiguous.',
-  text: 'Assemblée document UID or Sénat deposited/commission senat:YYYY:<text number> (with YYYY the start of the deposit session; leading zeros on Sénat numbers are normalized, while adopted texts senat:tas:YYYY:<number> are not amendable).',
+  text: 'Assemblée document UID of the form <letters>ANR<digit>… (such as PIONANR5L17BTC2915), or Sénat deposited/commission senat:YYYY:<text number> (with YYYY the start of the deposit session; leading zeros on Sénat numbers are normalized). No amendment is filed under a dossier signet, a Sénat text file name, an Assemblée SNR UID for a Sénat text, or an adopted text senat:tas:YYYY:<number>.',
 };
 
 export function invalid(field: string, message: string, hint?: string): never {
@@ -67,8 +67,16 @@ function parseAssembleeAmendmentUid(
   return { id: upper, legislature: prefix[1] };
 }
 const matricule = /(?:\d{5}[A-Z0-9]|\d{4}[A-Z]\d)$/i;
-const assembleeDocumentUid =
-  /^(?:PRJL|PION|RAPP|TA|AVIS|DECL|MION|ETDI|RINF|RION|MTRG|NLET)(?:AN|SN)R\d/i;
+/**
+ * Assemblée document UID: letters, then ANR (an Assemblée text) or SNR (a Sénat text), then a digit.
+ * AMANR… and VTANR… also fit, so callers test their own families first.
+ */
+const documentUid = /^[A-Z]+(ANR|SNR)\d/i;
+/**
+ * Bare Sénat dossier signet: letter-led like ppl25-265 (the same shape as a Sénat text file name),
+ * or the older digit-led form like 99-1124.
+ */
+const signet = /^(?:[a-z][\w-]*|\d{2}-\d+)$/i;
 
 function isBareMemberId(value: string): boolean {
   return /^PA\d+$/i.test(value) || (value.length === 6 && matricule.test(value));
@@ -106,7 +114,7 @@ export function textId(value: string): string {
     invalid(
       'text_id',
       'Expected a text ID, not a legislative dossier ID.',
-      'Pass this ID in dossier_id, or call frparl_get_dossier and use a texts[].public_id value in text_id.',
+      'Pass this ID in dossier_id, or call frparl_get_dossier and use a texts[].public_id of the form <letters>ANR<digit>… or senat:YYYY:<number> in text_id.',
     );
   if (/^AMANR\d/i.test(value))
     invalid(
@@ -126,7 +134,21 @@ export function textId(value: string): string {
       'Expected a text ID, not a member ID.',
       'Pass this ID in author_id or use frparl_get_member, or supply an Assemblée document UID or senat:YYYY:<number> text ID.',
     );
-  if (/^[A-Z]+\d[A-Z0-9-]*$/i.test(value)) return value.toUpperCase();
+  const document = documentUid.exec(value);
+  if (document?.[1]?.toUpperCase() === 'SNR')
+    invalid(
+      'text_id',
+      'Expected the Sénat ID of a Sénat text, not the Assemblée SNR UID for it.',
+      'In frparl_get_dossier texts, use the senat:YYYY:<number> public_id listed with the same number as this UID. A Sénat report or adopted text (senat:tas:) carries no amendments: use the reading’s deposited or commission senat:YYYY:<number> text, or pass the dossier in dossier_id.',
+    );
+  if (document && /^[A-Z0-9-]+$/i.test(value)) return value.toUpperCase();
+  // Any bare word lands here, not just signets, so the wording states the rules rather than naming the input.
+  if (!document && signet.test(value))
+    invalid(
+      'text_id',
+      'Expected an Assemblée document UID or senat:YYYY:<number> text ID.',
+      'Pass a Sénat dossier signet in dossier_id to search all of its readings. For one Sénat text, use its senat:YYYY:<number> ID from frparl_get_dossier texts; a Sénat file name such as ppl25-265 is senat:2025:265.',
+    );
   return invalidIdentifier('text_id', 'Provide an Assemblée document UID or senat:YYYY:number.');
 }
 
@@ -218,13 +240,13 @@ export function dossierId(db: SqliteHandle, value: string): string {
         'Expected a dossier ID, not a member ID.',
         'Use member_id, author_id, or frparl_get_member for member IDs, or supply a dossier ID from frparl_search_dossiers.',
       );
-    if (/^senat:/i.test(value) || assembleeDocumentUid.test(value))
+    if (/^senat:/i.test(value) || documentUid.test(value))
       invalid(
         'dossier_id',
         'Expected a dossier ID, not a text ID.',
         'Use text_id in frparl_search_amendments for text IDs, or supply a dossier ID from frparl_search_dossiers.',
       );
-    if (/^[a-z][\w-]*$/i.test(value) && !/^DLR/i.test(value)) return value.toLowerCase();
+    if (signet.test(value) && !/^DLR/i.test(value)) return value.toLowerCase();
   }
   return invalidIdentifier('dossier_id', identifierGuide.dossier);
 }

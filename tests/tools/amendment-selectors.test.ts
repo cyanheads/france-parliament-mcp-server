@@ -19,7 +19,7 @@ import {
   rebuildSupersededAmendments,
 } from '../../src/services/parliament/schema.js';
 import { rebuildAmendmentGroupSpans } from '../../src/services/senat/amendment-groups.js';
-import { editToolSnapshot, toolSnapshot } from '../helpers/tool-snapshot.js';
+import { editToolSnapshot, memberUrl, toolSnapshot } from '../helpers/tool-snapshot.js';
 
 toolSnapshot();
 
@@ -680,7 +680,6 @@ it('characterizes existing valid dossier and text identifier transformations', a
   for (const [text_id, id] of [
     ['PIONANR5L17B0001', 'AMANR5L17PO838901B0001P0D1N000001'],
     ['pionanr5l17b0001', 'AMANR5L17PO838901B0001P0D1N000001'],
-    ['PIONSNR5S479BTC0034', 'AMANR5L17PO838901BTC0034P0D1N000002'],
   ] as const) {
     const res = await runToolContract(searchAmendmentsTool, { text_id });
     expect.soft(res.structuredContent, text_id).toMatchObject({
@@ -689,6 +688,11 @@ it('characterizes existing valid dossier and text identifier transformations', a
       selectors: { text_id: text_id.toUpperCase() },
     });
   }
+  // The Assemblée's SNR UID for a Sénat text carries no stored amendment, even when a row says so.
+  const snrText = await runToolContract(searchAmendmentsTool, { text_id: 'PIONSNR5S479BTC0034' });
+  expect(snrText.structuredContent).toMatchObject({
+    error: { data: { reason: 'invalid_selector' } },
+  });
   const unknownDossier = await runToolContract(getDossierTool, { id: 'pjl24-999', sections: [] });
   expect(unknownDossier.structuredContent).toMatchObject({ found: false, dossier: null });
   const unknownText = await runToolContract(searchAmendmentsTool, { text_id: 'senat:2025:99999' });
@@ -854,6 +858,425 @@ it('rejects wrong-family IDs and senat:tas: in dossier and text selectors with f
     text_id: `senat:2025:${'0'.repeat(50_000)}34`,
   });
   expect(longZeros.structuredContent).toMatchObject({ selectors: { text_id: 'senat:2025:34' } });
+});
+
+it('characterizes the text and dossier forms that amendments are stored under', async () => {
+  await updateFixture(`
+    INSERT INTO amendments(key,id,chamber,number,public_text_id,dossier_id,stage,filing_date) VALUES
+      ('pnre-an','AMANR5L17PO838901BTC1376P0D1N000001','assemblee','1','PNREANR5L17BTC1376','DLR5L17N10','commission','2025-02-01'),
+      ('ppl-sn','senat:amd:661','senat','1','senat:2024:661','ppl24-661','séance','2025-06-01');
+  `);
+  for (const [text_id, echo, total] of [
+    ['PrjlAnr5L17B3211', 'PRJLANR5L17B3211', 1],
+    ['PNREANR5L17BTC1376', 'PNREANR5L17BTC1376', 1],
+    ['pnreanr5l17btc1376', 'PNREANR5L17BTC1376', 1],
+    ['senat:2024:0661', 'senat:2024:661', 1],
+    ['MIONANR5L17-N11', 'MIONANR5L17-N11', 0],
+    ['RAPPANR5L17B2915', 'RAPPANR5L17B2915', 0],
+    ['senat:2025:99999', 'senat:2025:99999', 0],
+  ] as const) {
+    const res = await runToolContract(searchAmendmentsTool, { text_id });
+    expect.soft(res.isError, text_id).toBeFalsy();
+    expect
+      .soft(res.structuredContent, text_id)
+      .toMatchObject({ total, selectors: { text_id: echo } });
+    expect.soft(JSON.stringify(res.content), text_id).toContain(`\\"text_id\\":\\"${echo}\\"`);
+  }
+  await editToolSnapshot((db) => {
+    for (const [input, expected] of [
+      ['ppl24-661', 'ppl24-661'],
+      ['PPL24-661', 'ppl24-661'],
+      ['pjlf2026', 'pjlf2026'],
+      ['ppl25-265', 'ppl25-265'],
+      ['https://www.senat.fr/dossier-legislatif/ppl24-661.html', 'ppl24-661'],
+    ] as const) {
+      expect.soft(dossierId(db, input), input).toBe(expected);
+    }
+  });
+  const signet = await runToolContract(searchAmendmentsTool, { dossier_id: 'PPL24-661' });
+  expect(signet.structuredContent).toMatchObject({
+    total: 1,
+    items: [{ id: 'senat:amd:661' }],
+    selectors: { dossier_id: 'ppl24-661' },
+  });
+});
+
+it('rejects signets, Sénat text file names and SNR UIDs in text_id, and document UIDs as dossiers', async () => {
+  const hintOf = (res: { structuredContent?: unknown }) =>
+    (res.structuredContent as { error?: { data?: { recovery?: { hint?: string } } } }).error?.data
+      ?.recovery?.hint;
+  for (const [text_id, hintParts] of [
+    ['ppl24-661', ['dossier_id', 'senat:YYYY:']],
+    ['PPL24-661', ['dossier_id', 'senat:YYYY:']],
+    ['pjlf2026', ['dossier_id', 'senat:YYYY:']],
+    ['s81820347', ['dossier_id', 'senat:YYYY:']],
+    ['p96-317', ['dossier_id', 'senat:YYYY:']],
+    ['ppl25-265', ['dossier_id', 'senat:YYYY:']],
+    ['PIONSNR5S479B0814', ['frparl_get_dossier', 'same number']],
+    ['PIONSNR5S479BTC0034', ['frparl_get_dossier', 'same number']],
+    ['pionsnr5s459b0661', ['frparl_get_dossier', 'same number']],
+    ['RAPPSNR5S479B0264', ['frparl_get_dossier', 'same number']],
+    // Neither a document UID nor a signet: the syntax guide.
+    ['PIONANR5L17B0001!', ['topic identifiers']],
+    ['ppl24-661.html', ['topic identifiers']],
+    ['senat:2025:abc', ['topic identifiers']],
+  ] as const) {
+    const res = await runToolContract(searchAmendmentsTool, { text_id });
+    expect.soft(res.isError, text_id).toBe(true);
+    expect.soft(res.structuredContent, text_id).toMatchObject({
+      error: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'invalid_selector' } },
+    });
+    for (const part of hintParts) {
+      expect.soft(hintOf(res), text_id).toContain(part);
+      expect.soft(JSON.stringify(res.content), text_id).toContain(part);
+    }
+  }
+  // One pattern covers every document prefix, in either chamber's form, at the shared seam.
+  await editToolSnapshot((db) => {
+    for (const value of [
+      'PNREANR5L17BTC1376',
+      'pnreanr5l17btc1376',
+      'ACINANR5L17B2236',
+      'AVCEANR5L16B0639',
+      'LETTANR5L17B0001',
+      'ALCNANR5L17B0001',
+      'PIONSNR5S479B0814',
+      'XYZANR9',
+    ]) {
+      let thrown: unknown;
+      try {
+        dossierId(db, value);
+      } catch (error) {
+        thrown = error;
+      }
+      expect.soft(thrown, value).toMatchObject({
+        data: {
+          reason: 'invalid_selector',
+          recovery: { hint: expect.stringContaining('text_id') },
+        },
+      });
+    }
+  });
+  for (const badDossier of ['PNREANR5L17BTC1376', 'ACINANR5L17B2236', 'AVCEANR5L16B0639']) {
+    for (const [label, res] of [
+      [
+        'search_amendments',
+        await runToolContract(searchAmendmentsTool, { dossier_id: badDossier }),
+      ],
+      ['search_votes', await runToolContract(searchVotesTool, { dossier_id: badDossier })],
+      ['get_dossier', await runToolContract(getDossierTool, { id: badDossier, sections: [] })],
+    ] as const) {
+      expect.soft(res.isError, `${label}:${badDossier}`).toBe(true);
+      expect.soft(res.structuredContent, `${label}:${badDossier}`).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'invalid_selector',
+            recovery: { hint: expect.stringContaining('text_id') },
+          },
+        },
+      });
+      expect.soft(JSON.stringify(res.content), `${label}:${badDossier}`).toContain('text_id');
+    }
+  }
+});
+
+it('words text_id rejections so their recovery holds for every input the branch catches', async () => {
+  const errorOf = (res: { structuredContent?: unknown }) =>
+    (
+      res.structuredContent as {
+        error?: { message?: string; data?: { recovery?: { hint?: string } } };
+      }
+    ).error;
+  // A Sénat file name maps to its senat:YYYY:<number> ID; dossier_id would search a dossier, not this text.
+  const fileName = errorOf(await runToolContract(searchAmendmentsTool, { text_id: 'ppl25-265' }));
+  expect(fileName?.data?.recovery?.hint).toContain('senat:2025:265');
+  // Any letter-led word reaches the signet branch, so its message must not claim the input is a signet.
+  for (const text_id of ['depenses_soutien_aeroports', 'A'.repeat(40)]) {
+    const error = errorOf(await runToolContract(searchAmendmentsTool, { text_id }));
+    expect.soft(error?.message, text_id).not.toContain('not a dossier signet');
+  }
+  // Reports and adopted texts have no same-number senat:YYYY:<number> text to switch to.
+  for (const text_id of ['RAPPSNR5S479B0264', 'PIONSNR5S459BTA0143']) {
+    const hint = errorOf(await runToolContract(searchAmendmentsTool, { text_id }))?.data?.recovery
+      ?.hint;
+    expect.soft(hint, text_id).toContain('senat:tas:');
+    expect.soft(hint, text_id).toContain('deposited or commission');
+    expect.soft(hint, text_id).toContain('dossier_id');
+  }
+});
+
+it('accepts the digit-led Sénat dossier signet search returns and still rejects bare numbers', async () => {
+  await editToolSnapshot((db) => {
+    for (const [input, expected] of [
+      ['99-1124', '99-1124'],
+      ['https://www.senat.fr/dossier-legislatif/99-1124.html', '99-1124'],
+    ] as const) {
+      expect.soft(dossierId(db, input), input).toBe(expected);
+    }
+    for (const value of ['1124', '991124', '99-', '0000070001']) {
+      let thrown: unknown;
+      try {
+        dossierId(db, value);
+      } catch (error) {
+        thrown = error;
+      }
+      expect.soft(thrown, value).toMatchObject({ data: { reason: 'invalid_selector' } });
+    }
+  });
+  const res = await runToolContract(searchAmendmentsTool, { dossier_id: '99-1124' });
+  expect(res.isError).toBeFalsy();
+  expect(res.structuredContent).toMatchObject({ total: 0, selectors: { dossier_id: '99-1124' } });
+});
+
+/** Assemblée filings on one text plus a Sénat filing, with PA10 and 12345A bridged as one person. */
+const roleIds = {
+  led: 'AMANR5L17PO838901B0500P0D1N000001',
+  cosignedTwice: 'AMANR5L17PO838901B0500P0D1N000002',
+  unattributed: 'AMANR5L17PO838901B0500P0D1N000003',
+  unrelated: 'AMANR5L17PO838901B0500P0D1N000004',
+  ledInSenat: 'senat:amd:900',
+  cosignedInSenat: 'senat:amd:7',
+} as const;
+
+function insertRoleFixture() {
+  return updateFixture(`
+    INSERT INTO amendments(key,id,chamber,number,public_text_id,dossier_id,author_id,author,stage,filing_date,fate) VALUES
+      ('role-1','${roleIds.led}','assemblee','1','PIONANR5L17B0500','DLR5L17N10','PA10','Émile Anaïs','séance','2025-03-04','adopted'),
+      ('role-2','${roleIds.cosignedTwice}','assemblee','2','PIONANR5L17B0500','DLR5L17N10','PA20','Rose Exemple','séance','2025-03-03','adopted'),
+      ('role-3','${roleIds.unattributed}','assemblee','3','PIONANR5L17B0500','DLR5L17N10',NULL,'Gouvernement','séance','2025-03-02','rejected'),
+      ('role-4','${roleIds.unrelated}','assemblee','4','PIONANR5L17B0500','DLR5L17N10','PA21','Jean Exemple','séance','2025-03-01','rejected');
+    INSERT INTO amendments(key,id,chamber,number,text_id,public_text_id,dossier_id,author_id,stage,filing_date,fate) VALUES
+      ('role-sn','${roleIds.ledInSenat}','senat','900','ameli:900','senat:2024:100','pjl24-100','12345A','séance','2025-03-05','adopted');
+    INSERT INTO amendment_signers(source_id,revision,amendment_id,chamber,ordinal,member_id,name,role) VALUES
+      ('fixture','v1','${roleIds.led}','assemblee',0,'PA10','Émile Anaïs','Député'),
+      ('fixture','v1','${roleIds.led}','assemblee',1,'PA20','Rose Exemple','cosigner'),
+      ('fixture','v1','${roleIds.cosignedTwice}','assemblee',0,'PA20','Rose Exemple','Député'),
+      ('fixture','v1','${roleIds.cosignedTwice}','assemblee',1,'PA10','Émile Anaïs','cosigner'),
+      ('fixture','v1','${roleIds.cosignedTwice}','assemblee',5,'PA10','Émile Anaïs','cosigner'),
+      ('fixture','v1','${roleIds.unattributed}','assemblee',0,NULL,'Gouvernement','Gouvernement'),
+      ('fixture','v1','${roleIds.unattributed}','assemblee',1,'PA10','Émile Anaïs','cosigner'),
+      ('fixture','v1','${roleIds.unrelated}','assemblee',0,'PA21','Jean Exemple','Député'),
+      ('fixture','v1','${roleIds.unrelated}','assemblee',1,'PA20','Rose Exemple','cosigner'),
+      ('fixture','v1','${roleIds.ledInSenat}','senat',0,'12345A','Émile Anaïs','author');
+  `);
+}
+
+const itemIds = (res: { structuredContent?: unknown }) =>
+  ((res.structuredContent as { items?: { id: string }[] }).items ?? []).map((item) => item.id);
+
+it('characterizes author_id across linked identities, unattributed filings and repeated signers', async () => {
+  await insertRoleFixture();
+  const everyFiling = [
+    roleIds.ledInSenat,
+    roleIds.led,
+    roleIds.cosignedTwice,
+    roleIds.unattributed,
+    roleIds.cosignedInSenat,
+  ];
+  for (const author_id of ['PA10', '12345A']) {
+    const res = await runToolContract(searchAmendmentsTool, {
+      author_id,
+      facets: ['chamber', 'fate'],
+    });
+    expect.soft(res.structuredContent, author_id).toMatchObject({ total: 5, next_offset: null });
+    expect.soft(itemIds(res), author_id).toEqual(everyFiling);
+    const facets = (res.structuredContent as { facets: Record<string, unknown[]> }).facets;
+    expect.soft(facets.chamber, author_id).toEqual(
+      expect.arrayContaining([
+        { value: 'assemblee', count: 3 },
+        { value: 'senat', count: 2 },
+      ]),
+    );
+  }
+  const plain = await runToolContract(searchAmendmentsTool, { author_id: 'PA20' });
+  expect(plain.structuredContent).toMatchObject({ total: 3 });
+  expect(itemIds(plain)).toEqual([roleIds.led, roleIds.cosignedTwice, roleIds.unrelated]);
+});
+
+it('splits author_id into lead and cosigner filings before counting, paging and facets', async () => {
+  await insertRoleFixture();
+  for (const [author_id, echo] of [
+    ['PA10', 'PA10'],
+    ['12345A', '12345A'],
+    [memberUrl, '12345A'],
+  ] as const) {
+    const combined = await runToolContract(searchAmendmentsTool, { author_id });
+    const lead = await runToolContract(searchAmendmentsTool, { author_id, author_role: 'lead' });
+    const cosigner = await runToolContract(searchAmendmentsTool, {
+      author_id,
+      author_role: 'cosigner',
+    });
+    expect.soft(lead.structuredContent, author_id).toMatchObject({
+      total: 2,
+      selectors: { author_id: echo, author_role: 'lead' },
+    });
+    expect.soft(itemIds(lead), author_id).toEqual([roleIds.ledInSenat, roleIds.led]);
+    // The unattributed filing and the repeated signer count once, as cosigned.
+    expect
+      .soft(itemIds(cosigner), author_id)
+      .toEqual([roleIds.cosignedTwice, roleIds.unattributed, roleIds.cosignedInSenat]);
+    const totals = [combined, lead, cosigner].map(
+      (res) => (res.structuredContent as { total: number }).total,
+    );
+    expect.soft(totals, author_id).toEqual([5, 2, 3]);
+    expect
+      .soft(JSON.stringify(cosigner.content), author_id)
+      .toContain('\\"author_role\\":\\"cosigner\\"');
+    expect.soft(JSON.stringify(cosigner.content), author_id).toContain(roleIds.unattributed);
+  }
+  const otherMember = await Promise.all(
+    (['lead', 'cosigner'] as const).map((author_role) =>
+      runToolContract(searchAmendmentsTool, { author_id: 'PA20', author_role }),
+    ),
+  );
+  expect(otherMember.map(itemIds)).toEqual([
+    [roleIds.cosignedTwice],
+    [roleIds.led, roleIds.unrelated],
+  ]);
+
+  // Facets partition the role-filtered set, not the combined one.
+  const leadFacets = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    author_role: 'lead',
+    facets: ['chamber', 'fate'],
+  });
+  expect(leadFacets.structuredContent).toMatchObject({
+    total: 2,
+    facets: {
+      chamber: [
+        { value: 'assemblee', count: 1 },
+        { value: 'senat', count: 1 },
+      ],
+      fate: [{ value: 'adopted', count: 2 }],
+    },
+  });
+  const cosignerFacets = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    author_role: 'cosigner',
+    facets: ['chamber'],
+  });
+  expect(cosignerFacets.structuredContent).toMatchObject({
+    total: 3,
+    facets: {
+      chamber: [
+        { value: 'assemblee', count: 2 },
+        { value: 'senat', count: 1 },
+      ],
+    },
+  });
+  expect(JSON.stringify(cosignerFacets.content)).toContain('\\"count\\":2');
+
+  // Pages walk the role-filtered set: first, last and past the end, plus the number selector path.
+  const pageOf = (offset: number) =>
+    runToolContract(searchAmendmentsTool, {
+      author_id: 'PA10',
+      author_role: 'cosigner',
+      limit: 1,
+      offset,
+    });
+  const [first, last, past] = await Promise.all([pageOf(0), pageOf(2), pageOf(3)]);
+  expect(first.structuredContent).toMatchObject({ total: 3, next_offset: 1 });
+  expect(itemIds(first)).toEqual([roleIds.cosignedTwice]);
+  expect(last.structuredContent).toMatchObject({ total: 3, next_offset: null });
+  expect(itemIds(last)).toEqual([roleIds.cosignedInSenat]);
+  expect(past.structuredContent).toMatchObject({
+    total: 3,
+    items: [],
+    notices: expect.arrayContaining([expect.stringContaining('past the last match')]),
+  });
+  const byNumber = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    author_role: 'cosigner',
+    number: '2',
+    text_id: 'PIONANR5L17B0500',
+  });
+  expect(itemIds(byNumber)).toEqual([roleIds.cosignedTwice]);
+  const capped = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    author_role: 'lead',
+    limit: 150,
+  });
+  expect(capped.structuredContent).toMatchObject({
+    total: 2,
+    effective_limit: 100,
+    notices: expect.arrayContaining(['Requested limit 150 was reduced to 100.']),
+  });
+});
+
+it('suggests omitting author_role on an empty page only when it was set', async () => {
+  await insertRoleFixture();
+  const emptyWithRole = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA21',
+    author_role: 'cosigner',
+  });
+  expect(emptyWithRole.structuredContent).toMatchObject({
+    total: 0,
+    items: [],
+    selectors: { author_id: 'PA21', author_role: 'cosigner' },
+    notices: [expect.stringContaining('Omit author_role')],
+  });
+  expect(JSON.stringify(emptyWithRole.content)).toContain('Omit author_role');
+  const leadOnly = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA21',
+    author_role: 'lead',
+  });
+  expect(itemIds(leadOnly)).toEqual([roleIds.unrelated]);
+  expect((leadOnly.structuredContent as { notices: string[] }).notices).toEqual([]);
+  const emptyWithoutRole = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA21',
+    text_id: 'RAPPANR5L17B2915',
+  });
+  expect(emptyWithoutRole.structuredContent).toMatchObject({ total: 0 });
+  expect(JSON.stringify(emptyWithoutRole.structuredContent)).not.toContain('author_role');
+});
+
+it('rejects author_role without a member ID, with a hint that repairs the same call', async () => {
+  await insertRoleFixture();
+  for (const call of [
+    { author_role: 'lead' },
+    { author_role: 'lead', author_id: '' },
+    { author_role: 'cosigner', author_id: '   ' },
+    { author_role: 'cosigner', text_id: 'PIONANR5L17B0500' },
+  ] as const) {
+    const label = JSON.stringify(call);
+    const res = await runToolContract(searchAmendmentsTool, call);
+    expect.soft(res.isError, label).toBe(true);
+    expect.soft(res.structuredContent, label).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: {
+          reason: 'invalid_selector',
+          recovery: { hint: expect.stringMatching(/author_id.*omit author_role/) },
+        },
+      },
+    });
+    expect.soft(JSON.stringify(res.content), label).toContain('omit author_role');
+    // Either repair the hint names succeeds from this exact call.
+    const withMember = await runToolContract(searchAmendmentsTool, { ...call, author_id: 'PA10' });
+    expect.soft(withMember.isError, label).toBeFalsy();
+    const { author_role: _role, ...withoutRole } = call;
+    const omitted = await runToolContract(searchAmendmentsTool, withoutRole);
+    expect.soft(omitted.isError, label).toBeFalsy();
+  }
+  // A blank role behaves like the server's other optional enums.
+  const blankRole = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    author_role: '' as 'lead',
+  });
+  const blankStage = await runToolContract(searchAmendmentsTool, {
+    author_id: 'PA10',
+    stage: '' as 'commission',
+  });
+  expect(blankRole.isError).toBe(blankStage.isError);
+  expect(
+    (
+      await runToolContract(searchAmendmentsTool, {
+        author_id: 'PA10',
+        author_role: 'author' as 'lead',
+      })
+    ).structuredContent,
+  ).toMatchObject({ error: { data: { reason: 'invalid_arguments' } } });
 });
 
 it('projects frparl_get_amendment sections, skips unselected columns, and preserves continuation args', async () => {
