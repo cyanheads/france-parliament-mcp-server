@@ -152,6 +152,55 @@ function attachVoteGroups(db: SqliteHandle, items: Data[]): void {
   for (const item of items) item.groups = byVote.get(`${item.chamber}:${item.id}`) ?? [];
 }
 
+/**
+ * Flag whether each page row's roll call has a stored correction. On Assemblée rows of a member
+ * search, also report the position in the correction naming that deputy beside the recorded one.
+ * It stays absent when the stored entries cannot settle it: an entry naming no deputy, an entry
+ * without a canonical position, or entries that disagree. Sénat corrections are free text.
+ */
+function attachCorrections(db: SqliteHandle, items: Data[], memberSearch: boolean): void {
+  if (!items.length) return;
+  const voteIds = [...new Set(items.map((item) => String(item.id)))];
+  const rows = db
+    .prepare<{
+      chamber: string;
+      vote_id: string;
+      acteur_ref: string | null;
+      position: string | null;
+    }>(
+      `SELECT chamber,vote_id,json_extract(detail,'$.acteurRef') acteur_ref,json_extract(detail,'$.position') position
+      FROM vote_corrections WHERE vote_id IN (${whereIn(voteIds)})`,
+    )
+    .all(...voteIds);
+  const corrected = new Set<string>();
+  const unattributed = new Set<string>();
+  const byDeputy = new Map<string, Set<string | null>>();
+  for (const row of rows) {
+    const vote = `${row.chamber}:${row.vote_id}`;
+    corrected.add(vote);
+    if (row.chamber !== 'assemblee') continue;
+    if (row.acteur_ref === null) {
+      unattributed.add(vote);
+      continue;
+    }
+    const key = `${vote}:${row.acteur_ref}`;
+    const positions = byDeputy.get(key);
+    if (positions) positions.add(row.position);
+    else byDeputy.set(key, new Set([row.position]));
+  }
+  for (const item of items) {
+    const vote = `${item.chamber}:${item.id}`;
+    item.has_corrections = corrected.has(vote);
+    if (!memberSearch || item.chamber !== 'assemblee' || unattributed.has(vote)) continue;
+    const positions = byDeputy.get(`${vote}:${item.member_id}`);
+    if (!positions) item.corrected_position = null;
+    else if (positions.size === 1) {
+      const [position] = positions;
+      if (position) item.corrected_position = position;
+    }
+  }
+}
+
 function attachDossierIds(db: SqliteHandle, items: Data[], hasVoteDossiers: boolean): void {
   if (!items.length) return;
   if (!hasVoteDossiers) {
@@ -250,6 +299,7 @@ export function searchVotes(input: VoteSearch) {
     const result = page(db, fields, from, f, 'v.date DESC,v.id', input.offset, input.limit);
     attachDossierIds(db, result.items, hasVoteDossiers);
     if (input.include_groups) attachVoteGroups(db, result.items);
+    attachCorrections(db, result.items, applied.member_id !== undefined);
     if (applied.member_id) {
       for (const item of result.items) {
         if (item.chamber === 'senat') delete item.counted_majority;

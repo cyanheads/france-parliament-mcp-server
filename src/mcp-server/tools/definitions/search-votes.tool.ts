@@ -77,12 +77,24 @@ const output = pageOutput(
         )
         .optional()
         .describe('Compact group breakdown when include_groups is true.'),
+      has_corrections: z
+        .boolean()
+        .describe(
+          'Whether the chamber published a correction (mise au point) to this roll call. Covers the whole vote, even on a member search; frparl_get_vote lists the published entries. Positions, tallies and majorities stay as recorded.',
+        ),
       member_id: z.string().optional().describe('Matched identity when filtering by member.'),
       position: z
         .string()
         .nullable()
         .optional()
         .describe('Recorded voting position when filtering by member.'),
+      corrected_position: z
+        .enum(['pour', 'contre', 'abstention', 'non_votant'])
+        .nullable()
+        .optional()
+        .describe(
+          'Assemblée rows of a member search: the position this deputy declared in a published correction, reported beside the recorded position and never applied to it. Null when no stored correction names the deputy. Absent on Sénat rows (their corrections name senators in free text), without member_id, and where the stored entries cannot settle it (an entry naming no deputy or without a canonical position, or entries that disagree).',
+        ),
       delegation: z
         .int()
         .nullable()

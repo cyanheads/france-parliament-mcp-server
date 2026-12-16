@@ -25,6 +25,24 @@ function checkNotice(result: Awaited<ReturnType<typeof runToolContract>>, messag
   expect(JSON.stringify(result.content)).toContain(message);
 }
 
+type Row = Record<string, unknown>;
+
+/** Correction fields per row, keeping an absent corrected_position absent, identical on both surfaces. */
+function correctionFields(result: Awaited<ReturnType<typeof runToolContract>>): Row[] {
+  expect(result.isError).toBeFalsy();
+  const pick = (rows: Row[]) =>
+    rows.map(({ id, has_corrections, ...rest }) => ({
+      id,
+      has_corrections,
+      ...(Object.hasOwn(rest, 'corrected_position')
+        ? { corrected_position: rest.corrected_position }
+        : {}),
+    }));
+  const structured = pick((result.structuredContent as { items: Row[] }).items);
+  expect(pick((renderedJson(result) as { items: Row[] }).items)).toStrictEqual(structured);
+  return structured;
+}
+
 describe('member departures from the group majority', () => {
   toolSnapshot();
 
@@ -687,5 +705,212 @@ describe('member departures from the group majority', () => {
     expect(JSON.stringify(po0Search.content)).toContain(
       '1 comparable position; 3 eligible positions',
     );
+  });
+
+  describe('published corrections on search rows', () => {
+    /**
+     * PA795318 (recorded positions from the outer fixture): 129 contre with another deputy's
+     * correction, 128 pour corrected to contre, 127 contre uncorrected, 126 contre with a
+     * dysfonctionnement non-vote, 125 contre with conflicting entries, 120 pour with an entry of no
+     * canonical position, 119 contre beside an entry naming no deputy. PA10 (bridged to Sénat
+     * 12345A): 25 uncorrected, 24 non_votant with two pour entries, 23 non_votant with its own entry
+     * beside one naming no deputy, 22 non_votant with another deputy's entry, 21 uncorrected.
+     */
+    beforeEach(() =>
+      editToolSnapshot((db) => {
+        db.exec(`INSERT INTO vote_corrections (source_id,revision,chamber,vote_id,ordinal,detail) VALUES
+          ('fixture','v1','assemblee','VTANR5L17V128',0,'{"acteurRef":"PA795318","source_position":"contres","position":"contre"}'),
+          ('fixture','v1','assemblee','VTANR5L17V126',0,'{"acteurRef":"PA720846","source_position":"dysfonctionnement.pour","position":"pour"}'),
+          ('fixture','v1','assemblee','VTANR5L17V126',1,'{"acteurRef":"PA795318","source_position":"dysfonctionnement.nonVotantsVolontaires","position":"non_votant"}'),
+          ('fixture','v1','assemblee','VTANR5L17V125',0,'{"acteurRef":"PA795318","source_position":"pours","position":"pour"}'),
+          ('fixture','v1','assemblee','VTANR5L17V125',1,'{"acteurRef":"PA795318","source_position":"abstentions","position":"abstention"}'),
+          ('fixture','v1','assemblee','VTANR5L17V120',0,'{"acteurRef":"PA795318","source_position":"inconnus","position":null}'),
+          ('fixture','v1','assemblee','VTANR5L17V119',0,'{"acteurRef":"PA720846","source_position":"pours","position":"pour"}'),
+          ('fixture','v1','assemblee','VTANR5L17V119',1,'{"dysfonctionnement":{"inattendu":"valeur"}}'),
+          ('fixture','v1','assemblee','VTANR5L17V24',0,'{"acteurRef":"PA10","source_position":"pours","position":"pour"}'),
+          ('fixture','v1','assemblee','VTANR5L17V24',1,'{"acteurRef":"PA10","source_position":"dysfonctionnement.pour","position":"pour"}'),
+          ('fixture','v1','assemblee','VTANR5L17V23',0,'{"acteurRef":"PA10","source_position":"contres","position":"contre"}'),
+          ('fixture','v1','assemblee','VTANR5L17V23',1,'{"nonVotants":{"inattendu":"valeur"}}'),
+          ('fixture','v1','assemblee','VTANR5L17V22',0,'{"acteurRef":"PA11","source_position":"contres","position":"contre"}'),
+          ('fixture','v1','senat','scr2024-11',0,'{"text":"Lors de la séance, M. Exemple a fait savoir qu’il aurait souhaité voter contre.","official_url":"https://www.senat.fr/scrutin-public/2024/scr2024-11.html"}');`);
+      }),
+    );
+
+    it('keeps recorded positions, totals and filter selection when a correction names the member', async () => {
+      checkPage(await runToolContract(searchVotesTool, { member_id: 'PA795318' }), {
+        items: [
+          expect.objectContaining({ id: 'VTANR5L17V129', position: 'contre' }),
+          expect.objectContaining({ id: 'VTANR5L17V128', position: 'pour' }),
+          expect.objectContaining({ id: 'VTANR5L17V127', position: 'contre' }),
+          expect.objectContaining({ id: 'VTANR5L17V126', position: 'contre' }),
+          expect.objectContaining({ id: 'VTANR5L17V125', position: 'contre' }),
+          expect.objectContaining({ id: 'VTANR5L17V120', position: 'pour' }),
+          expect.objectContaining({ id: 'VTANR5L17V119', position: 'contre' }),
+        ],
+        total: 7,
+        next_offset: null,
+      });
+      checkPage(
+        await runToolContract(searchVotesTool, { member_id: 'PA795318', position: 'contre' }),
+        {
+          items: ['129', '127', '126', '125', '119'].map((n) =>
+            expect.objectContaining({ id: `VTANR5L17V${n}`, position: 'contre' }),
+          ),
+          total: 5,
+        },
+      );
+      checkPage(
+        await runToolContract(searchVotesTool, { member_id: 'PA795318', against_group: true }),
+        {
+          items: [
+            expect.objectContaining({
+              id: 'VTANR5L17V128',
+              position: 'pour',
+              counted_majority: 'contre',
+            }),
+            expect.objectContaining({ id: 'VTANR5L17V120', position: 'pour' }),
+          ],
+          total: 2,
+          comparable_positions: 3,
+          not_comparable_positions: 4,
+        },
+      );
+      checkPage(await runToolContract(getVoteTool, { id: 'VTANR5L17V128' }), {
+        vote: {
+          groups: [expect.objectContaining({ pour: 2, contre: 19, abstention: 0 })],
+          positions: [expect.objectContaining({ member_id: 'PA795318', position: 'pour' })],
+          corrections: [expect.objectContaining({ acteurRef: 'PA795318', position: 'contre' })],
+        },
+      });
+    });
+
+    it('flags corrected votes and reports the member’s own Assemblée correction beside the record', async () => {
+      expect(
+        correctionFields(await runToolContract(searchVotesTool, { member_id: 'PA795318' })),
+      ).toStrictEqual([
+        { id: 'VTANR5L17V129', has_corrections: true, corrected_position: null },
+        { id: 'VTANR5L17V128', has_corrections: true, corrected_position: 'contre' },
+        { id: 'VTANR5L17V127', has_corrections: false, corrected_position: null },
+        { id: 'VTANR5L17V126', has_corrections: true, corrected_position: 'non_votant' },
+        { id: 'VTANR5L17V125', has_corrections: true },
+        { id: 'VTANR5L17V120', has_corrections: true },
+        { id: 'VTANR5L17V119', has_corrections: true },
+      ]);
+
+      // The lookup runs on each re-sliced page, through the last page and past the end.
+      const pages: Row[][] = [];
+      for (const offset of [0, 2, 4, 6, 7]) {
+        const result = await runToolContract(searchVotesTool, {
+          member_id: 'PA795318',
+          limit: 2,
+          offset,
+        });
+        checkPage(result, { total: 7, next_offset: offset + 2 < 7 ? offset + 2 : null });
+        pages.push(correctionFields(result));
+      }
+      expect(pages).toStrictEqual([
+        [
+          { id: 'VTANR5L17V129', has_corrections: true, corrected_position: null },
+          { id: 'VTANR5L17V128', has_corrections: true, corrected_position: 'contre' },
+        ],
+        [
+          { id: 'VTANR5L17V127', has_corrections: false, corrected_position: null },
+          { id: 'VTANR5L17V126', has_corrections: true, corrected_position: 'non_votant' },
+        ],
+        [
+          { id: 'VTANR5L17V125', has_corrections: true },
+          { id: 'VTANR5L17V120', has_corrections: true },
+        ],
+        [{ id: 'VTANR5L17V119', has_corrections: true }],
+        [],
+      ]);
+
+      const dissent = await runToolContract(searchVotesTool, {
+        member_id: 'PA795318',
+        against_group: true,
+        include_groups: true,
+      });
+      expect(correctionFields(dissent)).toStrictEqual([
+        { id: 'VTANR5L17V128', has_corrections: true, corrected_position: 'contre' },
+        { id: 'VTANR5L17V120', has_corrections: true },
+      ]);
+      checkPage(dissent, {
+        items: [
+          expect.objectContaining({ position: 'pour', groups: [expect.anything()] }),
+          expect.objectContaining({ position: 'pour', groups: [expect.anything()] }),
+        ],
+        total: 2,
+        comparable_positions: 3,
+        not_comparable_positions: 4,
+      });
+
+      expect(
+        correctionFields(
+          await runToolContract(searchVotesTool, {
+            member_id: 'PA795318',
+            from_date: '2030-01-01',
+          }),
+        ),
+      ).toStrictEqual([]);
+    });
+
+    it('settles a linked member’s Assemblée rows and leaves Sénat rows without corrected_position', async () => {
+      expect(
+        correctionFields(
+          await runToolContract(searchVotesTool, { member_id: 'PA10', to_date: '2025-02-11' }),
+        ),
+      ).toStrictEqual([
+        { id: 'scr2024-11', has_corrections: true },
+        { id: 'scr2024-10', has_corrections: false },
+        { id: 'scr2024-7', has_corrections: true },
+        { id: 'VTANR5L17V25', has_corrections: false, corrected_position: null },
+        { id: 'VTANR5L17V24', has_corrections: true, corrected_position: 'pour' },
+        { id: 'VTANR5L17V23', has_corrections: true },
+        { id: 'VTANR5L17V22', has_corrections: true, corrected_position: null },
+        { id: 'VTANR5L17V21', has_corrections: false, corrected_position: null },
+      ]);
+      checkPage(
+        await runToolContract(searchVotesTool, { member_id: 'PA10', from_date: '2025-01-24' }),
+        {
+          items: expect.arrayContaining([
+            expect.objectContaining({ id: 'VTANR5L17V24', position: 'non_votant', cause: 'PAN' }),
+          ]),
+        },
+      );
+    });
+
+    it('flags every row of a search without member_id and omits corrected_position', async () => {
+      expect(
+        correctionFields(
+          await runToolContract(searchVotesTool, {
+            from_date: '2026-10-19',
+            to_date: '2026-10-29',
+          }),
+        ),
+      ).toStrictEqual(
+        [
+          ['129', true],
+          ['128', true],
+          ['127', false],
+          ['126', true],
+          ['125', true],
+          ['120', true],
+          ['119', true],
+        ].map(([n, has_corrections]) => ({ id: `VTANR5L17V${n}`, has_corrections })),
+      );
+      expect(
+        correctionFields(
+          await runToolContract(searchVotesTool, {
+            chamber: 'senat',
+            from_date: '2025-02-01',
+            to_date: '2025-02-11',
+          }),
+        ),
+      ).toStrictEqual([
+        { id: 'scr2024-11', has_corrections: true },
+        { id: 'scr2024-10', has_corrections: false },
+        { id: 'scr2024-7', has_corrections: true },
+      ]);
+    });
   });
 });
