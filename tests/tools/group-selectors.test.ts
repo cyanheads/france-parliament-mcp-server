@@ -470,6 +470,27 @@ describe('published groups', () => {
         },
       ],
     });
+
+    // The same lookup as before the import: posvot:1 and PAN resolve, a bare Sénat number does not.
+    expectResult(
+      await runToolContract(listReferenceTool, {
+        topic: 'vote_codes',
+        codes: ['posvot:1', '1', 'PAN'],
+      }),
+      {
+        items: [
+          { chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' },
+          {
+            chamber: 'senat',
+            code: 'posvot:1',
+            label: 'pour',
+            source_code: '1',
+            source_table: 'posvot',
+          },
+        ],
+        unknown_codes: ['1'],
+      },
+    );
   });
 });
 
@@ -492,8 +513,14 @@ describe('cold group data', () => {
         { chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' },
         { chamber: 'assemblee', code: 'MG', label: 'Membre du gouvernement' },
         { chamber: 'assemblee', code: 'PSE', label: 'Président de séance' },
-        { chamber: 'assemblee', code: 'SPO', label: 'Scrutin public ordinaire' },
-        { chamber: 'senat', code: '1', label: 'Pour' },
+        { chamber: 'assemblee', code: 'SPO', label: 'scrutin public ordinaire' },
+        {
+          chamber: 'senat',
+          code: 'posvot:1',
+          label: 'pour',
+          source_code: '1',
+          source_table: 'posvot',
+        },
       ]),
     });
     expect(text(voteCodes)).toContain('mirror:init');

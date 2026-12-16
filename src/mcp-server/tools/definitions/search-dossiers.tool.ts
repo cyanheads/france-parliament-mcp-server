@@ -89,7 +89,7 @@ export const searchDossiersTool = tool('frparl_search_dossiers', {
       .optional()
       .describe('Published origin of the procedure.'),
     procedure: optionalText(
-      'Procedure value from dossier search or source code from frparl_list_reference, topic procedures. A source code can match either chamber of a linked dossier.',
+      'Procedure value from dossier search or code from frparl_list_reference, topic procedures. A code can match either chamber of a linked dossier.',
     ),
     state: z
       .enum(['in_progress', 'adopted', 'promulgated', 'rejected', 'withdrawn', 'lapsed', 'merged'])

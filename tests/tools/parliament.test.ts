@@ -2,6 +2,7 @@
  * @fileoverview MCP contracts over a published parliamentary SQLite generation.
  * @module tests/tools/parliament.test
  */
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
@@ -1141,34 +1142,203 @@ describe('published mirror', () => {
       expect(text).toContain('act_codes');
     }
   });
+
+  it('declares the keys reference rows carry and validates their published values on both surfaces', async () => {
+    const schema = z.toJSONSchema(listReferenceTool.output, { io: 'output' });
+    // Additive only: rows still accept keys the schema does not name.
+    expect(schema).toHaveProperty('properties.items.items.additionalProperties', {});
+    expect(schema).toMatchObject({
+      properties: {
+        items: {
+          items: {
+            properties: {
+              source_code: { type: 'string' },
+              source_table: { type: 'string' },
+              parent_code: { type: ['string', 'null'] },
+              type: { type: 'string' },
+              procedure: { type: ['string', 'null'] },
+              fate: { type: ['string', 'null'] },
+              published_at: { type: ['string', 'null'] },
+              etag: { type: ['string', 'null'] },
+              last_modified: { type: ['string', 'null'] },
+              md5: { type: ['string', 'null'] },
+              generation: { type: ['string', 'null'] },
+            },
+          },
+        },
+      },
+    });
+
+    // Row shapes as the import publishes them, including the null outcomes.
+    const cases = [
+      [
+        'act_codes',
+        [
+          {
+            chamber: 'assemblee',
+            code: 'AN1',
+            label: 'Première lecture',
+            parent_code: null,
+            type: 'Etape_Type',
+          },
+          {
+            chamber: 'senat',
+            code: 'oritxt:1',
+            label: 'déposé au Sénat',
+            source_code: '1',
+            source_table: 'oritxt',
+          },
+        ],
+      ],
+      [
+        'procedures',
+        [
+          { chamber: 'assemblee', code: '99', label: 'Procédure non classée', procedure: null },
+          {
+            chamber: 'senat',
+            code: 'typloi:cvn',
+            label: 'convention',
+            source_code: 'cvn',
+            source_table: 'typloi',
+          },
+        ],
+      ],
+      [
+        'organ_types',
+        [
+          {
+            chamber: 'senat',
+            code: 'typorg:COM',
+            label: 'commission permanente',
+            source_code: 'COM',
+            source_table: 'typorg',
+          },
+        ],
+      ],
+      [
+        'amendment_fates',
+        [
+          { chamber: 'assemblee', code: 'A discuter', label: 'A discuter', fate: null },
+          {
+            chamber: 'senat',
+            code: 'irr:1',
+            label: 'Irrecevable art. 40 C',
+            source_code: '1',
+            source_table: 'irr',
+          },
+        ],
+      ],
+      [
+        'vote_codes',
+        [
+          {
+            chamber: 'senat',
+            code: 'stavot:12',
+            label: 'Déport',
+            source_code: '12',
+            source_table: 'stavot',
+          },
+        ],
+      ],
+    ] as const;
+    await editToolSnapshot((db) => {
+      const insertRef = db.prepare(`INSERT INTO reference_values
+        (source_id,revision,topic,chamber,code,label,detail)
+        VALUES ('fixture','v1',?,?,?,?,?)`);
+      for (const [topic, items] of cases)
+        for (const { chamber, code, label, ...detail } of items)
+          insertRef.run(topic, chamber, code, label, JSON.stringify(detail));
+    });
+    for (const [topic, items] of cases) {
+      const result = await runToolContract(listReferenceTool, {
+        topic,
+        codes: items.map((item) => item.code),
+      });
+      readSuccess(result, { topic, unknown_codes: [], notice: null });
+      expect(result.structuredContent).toHaveProperty('items', items);
+    }
+
+    // Source status columns stay null until a source has been imported.
+    readSuccess(await runToolContract(listReferenceTool, { topic: 'data_status' }), {
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          source_id: 'sn-dosleg',
+          published_at: null,
+          etag: null,
+          last_modified: '2025-02-10',
+          md5: null,
+          generation: null,
+        }),
+      ]),
+    });
+  });
 });
 
 describe('cold mirror', () => {
   toolSnapshot(false);
 
-  it('returns immutable vote codes before the first import and filters them when codes are supplied', async () => {
+  it('returns the rows the first import publishes for baseline vote codes and filters them when codes are supplied', async () => {
     const full = await runToolContract(listReferenceTool, { topic: 'vote_codes' });
-    readSuccess(full, {
-      topic: 'vote_codes',
-      items: expect.arrayContaining([
-        expect.objectContaining({ chamber: 'senat', code: '1', label: 'Pour' }),
-      ]),
-    });
+    readSuccess(full, { topic: 'vote_codes', notice: expect.stringContaining('mirror:init') });
+    // Same code, label, source_code and source_table as the imported DOSLEG posvot and an-scrutins rows.
+    expect(full.structuredContent).toHaveProperty('items', [
+      {
+        chamber: 'senat',
+        code: 'posvot:1',
+        label: 'pour',
+        source_code: '1',
+        source_table: 'posvot',
+      },
+      {
+        chamber: 'senat',
+        code: 'posvot:2',
+        label: 'contre',
+        source_code: '2',
+        source_table: 'posvot',
+      },
+      {
+        chamber: 'senat',
+        code: 'posvot:3',
+        label: 'abstention',
+        source_code: '3',
+        source_table: 'posvot',
+      },
+      {
+        chamber: 'senat',
+        code: 'posvot:4',
+        label: 'non-votant',
+        source_code: '4',
+        source_table: 'posvot',
+      },
+      { chamber: 'assemblee', code: 'SPO', label: 'scrutin public ordinaire' },
+      { chamber: 'assemblee', code: 'SPS', label: 'scrutin public solennel' },
+      { chamber: 'assemblee', code: 'MOC', label: 'motion de censure' },
+      { chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' },
+      { chamber: 'assemblee', code: 'MG', label: 'Membre du gouvernement' },
+      { chamber: 'assemblee', code: 'PSE', label: 'Président de séance' },
+    ]);
     expect(Object.hasOwn(full.structuredContent ?? {}, 'unknown_codes')).toBe(false);
 
+    // A bare Sénat number is unknown before the import as after it, and status codes wait for the import.
     expect(
       readSuccess(
         await runToolContract(listReferenceTool, {
           topic: 'vote_codes',
-          codes: ['1', 'PAN', 'MISSING'],
+          codes: ['posvot:1', '1', 'PAN', 'stavot:1'],
         }),
         {
           topic: 'vote_codes',
           items: [
-            { chamber: 'senat', code: '1', label: 'Pour' },
+            {
+              chamber: 'senat',
+              code: 'posvot:1',
+              label: 'pour',
+              source_code: '1',
+              source_table: 'posvot',
+            },
             { chamber: 'assemblee', code: 'PAN', label: 'Président de l’Assemblée nationale' },
           ],
-          unknown_codes: ['MISSING'],
+          unknown_codes: ['1', 'stavot:1'],
           notice: expect.stringContaining('mirror:init'),
         },
       ),

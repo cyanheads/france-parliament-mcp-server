@@ -106,7 +106,7 @@ export function searchDossiers(input: DossierSearch) {
           invalid(
             'procedure',
             'Unknown dossier procedure code.',
-            'Call frparl_list_reference with topic procedures for source codes, or use a procedure value returned by frparl_search_dossiers.',
+            'Call frparl_list_reference with topic procedures for procedure codes, or use a procedure value returned by frparl_search_dossiers.',
           );
         }
         f.eq('procedure', procedure);

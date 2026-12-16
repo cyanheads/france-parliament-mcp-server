@@ -141,15 +141,25 @@ function snapshotItems(
   return items;
 }
 
+/**
+ * The rows the first import publishes for these codes, so a lookup resolves the same before and
+ * after it. Sénat status codes (`stavot:*`) stay unavailable until the import.
+ */
 const baselineVoteCodes = [
-  ...Object.entries({ '1': 'Pour', '2': 'Contre', '3': 'Abstention', '4': 'Non-votant' }).map(
-    ([code, label]) => ({ chamber: 'senat', code, label }),
+  ...Object.entries({ '1': 'pour', '2': 'contre', '3': 'abstention', '4': 'non-votant' }).map(
+    ([source_code, label]) => ({
+      chamber: 'senat',
+      code: `posvot:${source_code}`,
+      label,
+      source_code,
+      source_table: 'posvot',
+    }),
   ),
   ...[
     ...Object.entries({
-      SPO: 'Scrutin public ordinaire',
-      SPS: 'Scrutin public solennel',
-      MOC: 'Motion de censure',
+      SPO: 'scrutin public ordinaire',
+      SPS: 'scrutin public solennel',
+      MOC: 'motion de censure',
     }),
     ...assembleeVoteCauseLabels.entries(),
   ].map(([code, label]) => ({ chamber: 'assemblee', code, label })),

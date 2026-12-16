@@ -23,6 +23,36 @@ const entry = z
       ),
     organ_id: z.string().optional().describe('Assemblée organ identifier for a political group.'),
     label: z.string().nullable().optional().describe('Published label for the code, if known.'),
+    parent_code: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Assemblée act code of the enclosing act, or null for a top-level act.'),
+    type: z.string().optional().describe('Assemblée act class, such as Decision_Type.'),
+    procedure: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Dossier procedure value an Assemblée procedure code maps to, as frparl_search_dossiers returns it, or null when it maps to none.',
+      ),
+    fate: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Normalized outcome of an Assemblée amendment fate when recognized, including fell for Tombé.',
+      ),
+    source_code: z
+      .string()
+      .optional()
+      .describe(
+        'Value as published in the Sénat source table, without the prefix in code. Sénat vote positions report it as position_code (posvot) or status_code (stavot).',
+      ),
+    source_table: z
+      .string()
+      .optional()
+      .describe('Sénat source table of the code, whose name prefixes code, as in posvot:1.'),
     family: z.string().optional().describe('Record family in a coverage entry.'),
     scope: z.string().optional().describe('Published scope for a baseline coverage entry.'),
     stage: z
@@ -55,6 +85,27 @@ const entry = z
       .optional()
       .describe('Counts by reason of source rows dropped, or imported with a missing link.'),
     pending: z.int().optional().describe('Source records pending import.'),
+    published_at: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Publication time of the verified revision as the source reports it, if known.'),
+    etag: z.string().nullable().optional().describe('HTTP ETag of the imported file, if sent.'),
+    last_modified: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('HTTP Last-Modified header of the imported file, if sent.'),
+    md5: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('MD5 checksum the Assemblée publishes for the archive, where published.'),
+    generation: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Mirror generation that last recorded this status. Null before the first import.'),
   })
   .describe('Topic-specific identifier, coverage, source status or vocabulary entry.');
 
